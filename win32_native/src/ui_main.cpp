@@ -1,0 +1,2193 @@
+#include "ui_main.h"
+
+#include <commctrl.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <memory>
+#include <thread>
+
+#include "config_builder.h"
+#include "ui_dialogs.h"
+#include "uri_parser.h"
+#include "win_sys.h"
+
+namespace mhbox {
+
+namespace {
+
+constexpr int ID_SEARCH_EDIT = 5001;
+constexpr UINT_PTR TIMER_TOAST = 1;
+
+constexpr int kTopBarPx = 50;
+constexpr int kNavBarPx = 58;
+constexpr int kPadPx = 14;
+constexpr int kCardRadiusPx = 13;
+constexpr int kMaxLogs = 300;
+
+enum ActionId {
+    ACT_NONE = 0,
+    ACT_TAB = 1,
+    ACT_TOP_SEARCH,
+    ACT_TOP_SEARCH_CLOSE,
+    ACT_TOP_CLIPBOARD,
+    ACT_TOP_ADD,
+    ACT_TOP_JSON,
+    ACT_TOP_RESET_RULES,
+    ACT_TOP_ADD_RULE,
+    ACT_TOP_COPY_LOGS,
+    ACT_TOP_CLEAR_LOGS,
+
+    ACT_TOGGLE_CONNECT,
+    ACT_PICK_ROUTING,
+    ACT_TOGGLE_TUN,
+    ACT_TEST_ALL,
+    ACT_SORT_LATENCY,
+    ACT_TEST_REAL_DELAY,
+    ACT_COPY_PS_CMD,
+    ACT_DISMISS_ERROR,
+    ACT_CLEANUP_ADMIN,
+
+    ACT_GROUP_TOGGLE,
+    ACT_GROUP_REFRESH,
+    ACT_GROUP_DELETE,
+    ACT_NODE_SELECT,
+    ACT_NODE_DETAIL,
+    ACT_ADD_SAMPLES,
+
+    ACT_TOGGLE_BYPASS_CN,
+    ACT_UPDATE_RULESETS,
+    ACT_RULE_TOGGLE,
+    ACT_RULE_DELETE,
+
+    ACT_SET_MIXED_PORT,
+    ACT_SET_API_PORT,
+    ACT_SET_AUTO_SYSPROXY,
+    ACT_SET_TUN_STACK,
+    ACT_SET_TUN_STRICT,
+    ACT_SET_ADMIN_RELAUNCH,
+    ACT_SET_MINIMIZE_TRAY,
+    ACT_SET_LAUNCH_STARTUP,
+    ACT_SET_AUTO_CONNECT,
+    ACT_SET_CREATE_SHORTCUT,
+    ACT_SET_TEST_URL,
+    ACT_SET_THEME,
+    ACT_SET_VERBOSE_LOG,
+};
+
+enum MenuId {
+    M_ROUTE_CONFIG = 2001,
+    M_ROUTE_PROXY = 2002,
+    M_ROUTE_DIRECT = 2003,
+    M_ADD_URI = 2010,
+    M_ADD_SUB = 2011,
+    M_ADD_MANUAL = 2012,
+    M_STACK_MIXED = 2020,
+    M_STACK_SYSTEM = 2021,
+    M_STACK_GVISOR = 2022,
+    M_THEME_SYS = 2030,
+    M_THEME_LIGHT = 2031,
+    M_THEME_DARK = 2032,
+    M_TRAY_SHOW = 2100,
+    M_TRAY_TOGGLE_CONN = 2101,
+    M_TRAY_TUN = 2102,
+    M_TRAY_COPY_CMD = 2103,
+    M_TRAY_QUIT = 2104,
+};
+
+struct ConnectResult {
+    bool ok = false;
+    bool needAdmin = false;
+    std::string err;
+    int newMixedPort = 0;
+    int newApiPort = 0;
+};
+
+struct PingItem {
+    std::string nodeId;
+    int latencyMs = -1;
+};
+
+struct SubResult {
+    std::string subId;
+    std::string subName;
+    int status = -1; // >=0 节点数；-1 失败
+    std::string err;
+    std::vector<ProxyNode> nodes;
+};
+
+struct RulesResult {
+    bool ok = false;
+    RuleSetPaths paths;
+    std::string err;
+};
+
+COLORREF latencyColor(int ms, const UiColors& c) {
+    if (ms < 0) return c.red;
+    if (ms < 150) return c.green;
+    if (ms < 400) return c.orange;
+    return c.red;
+}
+
+std::wstring guessSubName(const std::string& url) {
+    size_t p = url.find("://");
+    if (p == std::string::npos) return L"未命名订阅";
+    std::string rest = url.substr(p + 3);
+    size_t slash = rest.find('/');
+    if (slash != std::string::npos) rest = rest.substr(0, slash);
+    size_t colon = rest.find(':');
+    if (colon != std::string::npos) rest = rest.substr(0, colon);
+    return rest.empty() ? L"未命名订阅" : utf8ToWide(rest);
+}
+
+std::wstring getWindowTextStr(HWND h) {
+    int len = GetWindowTextLengthW(h);
+    if (len <= 0) return L"";
+    std::wstring s(static_cast<size_t>(len) + 1, L'\0');
+    int got = GetWindowTextW(h, s.data(), len + 1);
+    s.resize(got > 0 ? static_cast<size_t>(got) : 0);
+    return s;
+}
+
+void drawCardChevron(HDC hdc, int cx, int cy, COLORREF color) {
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    HGDIOBJ old = SelectObject(hdc, pen);
+    MoveToEx(hdc, cx - 3, cy - 5, nullptr);
+    LineTo(hdc, cx + 2, cy);
+    LineTo(hdc, cx - 3, cy + 5);
+    SelectObject(hdc, old);
+    DeleteObject(pen);
+}
+
+} // namespace
+
+MainWindow::MainWindow(bool autoConnect, bool startMinimized)
+    : autoConnectArg_(autoConnect), startMinimizedArg_(startMinimized) {}
+
+MainWindow::~MainWindow() {
+    shutdown();
+}
+
+bool MainWindow::create(HINSTANCE hInst) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = MainWindow::WndProcStatic;
+    wc.hInstance = hInst;
+    wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(101));
+    wc.hIconSm = wc.hIcon;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = nullptr; // 完全双缓冲绘制，消除背景闪烁
+    wc.lpszClassName = kMainWindowClass;
+    if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        return false;
+    }
+
+    // 居中创建默认 420x720 客户区窗口（按系统 DPI 自适应）
+    UINT sysDpi = GetDpiForSystem();
+    if (sysDpi == 0) sysDpi = 96;
+    dpi_ = sysDpi;
+
+    int cw = dpiScale(420, dpi_);
+    int ch = dpiScale(720, dpi_);
+    RECT rc{0, 0, cw, ch};
+    DWORD style = WS_OVERLAPPEDWINDOW;
+    AdjustWindowRectExForDpi(&rc, style, FALSE, 0, dpi_);
+    int ww = rc.right - rc.left;
+    int wh = rc.bottom - rc.top;
+    int x = (GetSystemMetrics(SM_CXSCREEN) - ww) / 2;
+    int y = (GetSystemMetrics(SM_CYSCREEN) - wh) / 2;
+
+    hwnd_ = CreateWindowExW(
+        0, kMainWindowClass, L"MHBOX", style,
+        x, y, ww, wh,
+        nullptr, nullptr, hInst, this
+    );
+    if (!hwnd_) return false;
+
+    if (!startMinimizedArg_) {
+        ShowWindow(hwnd_, SW_SHOW);
+        UpdateWindow(hwnd_);
+    } else {
+        windowVisible_ = false;
+        WinSys::trimProcessMemory();
+    }
+    return true;
+}
+
+void MainWindow::shutdown() {
+    if (shuttingDown_) return;
+    shuttingDown_ = true;
+    trafficMon_.stop();
+    core_.stop({state_.settings.mixedPort});
+    removeTray();
+}
+
+LRESULT CALLBACK MainWindow::WndProcStatic(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    MainWindow* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        self = static_cast<MainWindow*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        self->hwnd_ = hwnd;
+    } else {
+        self = reinterpret_cast<MainWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    if (self) return self->wndProc(msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+LRESULT MainWindow::wndProc(UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE:
+        onCreate();
+        return 0;
+
+    case WM_GETMINMAXINFO: {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+        mmi->ptMinTrackSize.x = dpiScale(360, dpi_);
+        mmi->ptMinTrackSize.y = dpiScale(580, dpi_);
+        return 0;
+    }
+
+    case WM_DPICHANGED: {
+        dpi_ = HIWORD(wp);
+        if (dpi_ == 0) dpi_ = 96;
+        auto* suggested = reinterpret_cast<RECT*>(lp);
+        SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
+                     suggested->right - suggested->left, suggested->bottom - suggested->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        fonts_.ensure(dpi_);
+        updateSearchLayout();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_SIZE:
+        onSize(LOWORD(lp), HIWORD(lp));
+        return 0;
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_PAINT:
+        onPaint();
+        return 0;
+
+    case WM_LBUTTONDOWN:
+        onLButtonDown(static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)));
+        return 0;
+
+    case WM_MOUSEMOVE:
+        onMouseMove(static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)));
+        return 0;
+
+    case WM_MOUSEWHEEL:
+        onMouseWheel(GET_WHEEL_DELTA_WPARAM(wp));
+        return 0;
+
+    case WM_KEYDOWN:
+        onKeyDown(wp);
+        return 0;
+
+    case WM_COMMAND:
+        onCommand(wp, lp);
+        return 0;
+
+    case WM_SETTINGCHANGE:
+        if (state_.settings.themeMode == AppThemeMode::System) {
+            refreshTheme();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return 0;
+
+    case WM_TIMER:
+        if (wp == TIMER_TOAST) {
+            KillTimer(hwnd_, TIMER_TOAST);
+            toastText_.clear();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return 0;
+
+    case WM_CLOSE:
+        if (state_.settings.minimizeToTray && !shuttingDown_) {
+            hideToTray();
+            return 0;
+        }
+        shutdown();
+        DestroyWindow(hwnd_);
+        return 0;
+
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+
+    case WM_APP_WAKEUP:
+        showMainWindow();
+        return 0;
+
+    case WM_APP_TRAY:
+        onTrayEvent(lp);
+        return 0;
+
+    case WM_APP_LOG: {
+        std::unique_ptr<std::string> line(reinterpret_cast<std::string*>(lp));
+        if (line) appendLog(*line);
+        return 0;
+    }
+
+    case WM_APP_TRAFFIC: {
+        std::unique_ptr<TrafficSnapshot> snap(reinterpret_cast<TrafficSnapshot*>(lp));
+        if (snap) {
+            traffic_ = *snap;
+            if (windowVisible_ && (currentTab_ == 0 || currentTab_ == 2)) {
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+        }
+        return 0;
+    }
+
+    case WM_APP_CORE_EXIT: {
+        std::unique_ptr<std::string> reason(reinterpret_cast<std::string*>(lp));
+        isConnected_ = false;
+        isBusy_ = false;
+        hasRealDelay_ = false;
+        trafficMon_.stop();
+        traffic_ = TrafficSnapshot{};
+        if (reason && !reason->empty()) {
+            lastError_ = *reason;
+            appendLog("[MHBOX] " + *reason);
+        }
+        updateTrayTooltip();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_APP_CONNECT_DONE: {
+        std::unique_ptr<ConnectResult> res(reinterpret_cast<ConnectResult*>(lp));
+        isBusy_ = false;
+        if (res) {
+            if (res->newMixedPort > 0 && res->newMixedPort != state_.settings.mixedPort) {
+                state_.settings.mixedPort = res->newMixedPort;
+                persistState();
+            }
+            if (res->newApiPort > 0 && res->newApiPort != state_.settings.clashApiPort) {
+                state_.settings.clashApiPort = res->newApiPort;
+                persistState();
+            }
+            if (res->ok) {
+                isConnected_ = true;
+                lastError_.clear();
+                if (windowVisible_) {
+                    int apiPort = state_.settings.clashApiPort;
+                    HWND h = hwnd_;
+                    trafficMon_.start(apiPort, [h](const TrafficSnapshot& s) {
+                        PostMessageW(h, WM_APP_TRAFFIC, 0, reinterpret_cast<LPARAM>(new TrafficSnapshot(s)));
+                    });
+                }
+            } else {
+                lastError_ = res->err;
+                if (res->needAdmin) {
+                    needsAdminPrompt_ = true;
+                    isConnected_ = core_.isRunning();
+                    if (!isConnected_) trafficMon_.stop();
+                    promptAdminRelaunch(true, false);
+                } else {
+                    isConnected_ = false;
+                    trafficMon_.stop();
+                }
+            }
+        }
+        updateTrayTooltip();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_APP_PING_ITEM: {
+        std::unique_ptr<PingItem> item(reinterpret_cast<PingItem*>(lp));
+        if (item) {
+            for (auto& n : state_.nodes) {
+                if (n.id == item->nodeId) {
+                    n.latencyMs = item->latencyMs;
+                    break;
+                }
+            }
+            if (windowVisible_ && currentTab_ == 0) {
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+        }
+        return 0;
+    }
+
+    case WM_APP_PING_DONE:
+        isTestingAll_ = false;
+        persistState();
+        showToast(L"节点延迟测试完成");
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+
+    case WM_APP_REAL_DELAY:
+        isTestingRealDelay_ = false;
+        hasRealDelay_ = true;
+        realDelayMs_ = static_cast<int>(wp);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+
+    case WM_APP_SUB_DONE: {
+        std::unique_ptr<SubResult> res(reinterpret_cast<SubResult*>(lp));
+        if (res) {
+            refreshingGroups_.erase(res->subName);
+            if (res->status >= 0) {
+                const ProxyNode* sel = selectedNode();
+                bool affected = (sel && sel->group == res->subName);
+
+                std::vector<ProxyNode> kept;
+                for (auto& n : state_.nodes) {
+                    if (n.group != res->subName) kept.push_back(std::move(n));
+                }
+                for (auto& n : res->nodes) kept.push_back(std::move(n));
+                state_.nodes = std::move(kept);
+
+                for (auto& s : state_.subscriptions) {
+                    if (s.id == res->subId) {
+                        s.updatedAt = nowIso8601();
+                        s.nodeCount = res->status;
+                        break;
+                    }
+                }
+                bool selExists = false;
+                for (const auto& n : state_.nodes) {
+                    if (n.id == state_.selectedNodeId) {
+                        selExists = true;
+                        break;
+                    }
+                }
+                if (!selExists) {
+                    state_.selectedNodeId = state_.nodes.empty() ? "" : state_.nodes.front().id;
+                }
+                persistState();
+                appendLog("[MHBOX] 订阅 " + res->subName + " 更新成功，共 " + std::to_string(res->status) + " 个节点");
+                showToast(L"已更新 " + std::to_wstring(res->status) + L" 个节点");
+                if (affected && isConnected_) {
+                    if (state_.selectedNodeId.empty() && state_.settings.routingMode != GlobalRoutingMode::Direct) {
+                        disconnectSync();
+                    } else {
+                        startConnectAsync();
+                    }
+                }
+            } else {
+                lastError_ = "订阅拉取失败: " + res->err;
+                appendLog("[MHBOX] " + lastError_);
+                showToast(L"订阅更新失败");
+            }
+        }
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_APP_RULES_DONE: {
+        std::unique_ptr<RulesResult> res(reinterpret_cast<RulesResult*>(lp));
+        isUpdatingRules_ = false;
+        if (res && res->ok) {
+            ruleSetPaths_ = res->paths;
+            ruleSetDate_ = WinSys::getRuleSetUpdatedDate();
+            appendLog("[MHBOX] 规则集更新成功");
+            showToast(L"规则集更新成功");
+            if (isConnected_ && state_.settings.routingMode == GlobalRoutingMode::Config) {
+                startConnectAsync();
+            }
+        } else {
+            std::string err = res ? res->err : "未知错误";
+            appendLog("[MHBOX] 规则集更新失败: " + err);
+            showToast(L"规则集更新失败");
+        }
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    }
+    }
+    return DefWindowProcW(hwnd_, msg, wp, lp);
+}
+
+void MainWindow::onCreate() {
+    dpi_ = GetDpiForWindow(hwnd_);
+    if (dpi_ == 0) dpi_ = 96;
+    fonts_.ensure(dpi_);
+
+    // 加载持久化状态并与注册表开机自启状态同步
+    std::wstring statePath = WinSys::getDataDir() + L"\\state.json";
+    state_ = loadStateFromFile(statePath);
+    if (state_.selectedNodeId.empty() && !state_.nodes.empty()) {
+        state_.selectedNodeId = state_.nodes.front().id;
+    }
+    bool startupEnabled = WinSys::isLaunchAtStartupEnabled();
+    if (startupEnabled != state_.settings.launchAtStartup) {
+        state_.settings.launchAtStartup = startupEnabled;
+    }
+
+    isAdmin_ = WinSys::isAdministrator();
+    refreshTheme();
+
+    // 绑定内核回调（安全通过 PostMessageW 投递回 UI 线程）
+    HWND h = hwnd_;
+    core_.setCallbacks(
+        [h](const std::string& line) {
+            PostMessageW(h, WM_APP_LOG, 0, reinterpret_cast<LPARAM>(new std::string(line)));
+        },
+        [h](const std::string& reason) {
+            PostMessageW(h, WM_APP_CORE_EXIT, 0, reinterpret_cast<LPARAM>(new std::string(reason)));
+        }
+    );
+
+    // 清理上次遗留进程与系统代理
+    bool clean = core_.cleanupOrphans();
+    WinSys::disableSystemProxyIfManaged({state_.settings.mixedPort});
+    if (!clean) {
+        lastError_ = "检测到上次遗留的管理员权限 sing-box 进程仍在运行，请以管理员身份运行 MHBOX 自动清理";
+    }
+
+    ruleSetPaths_ = WinSys::resolveRuleSetPaths();
+    ruleSetDate_ = WinSys::getRuleSetUpdatedDate();
+    coreVersion_ = core_.getCoreVersion();
+
+    appendLog("[MHBOX] 内核状态: " + coreVersion_);
+    appendLog(std::string("[MHBOX] 运行权限: ") + (isAdmin_ ? "管理员" : "普通用户") +
+              " | WinTUN: " + (core_.hasWintunDriver() ? "就绪" : "缺失") +
+              " | CN规则集: " + (ruleSetPaths_.isReady() ? "就绪" : "缺失"));
+
+    // 内嵌搜索框（默认隐藏）
+    searchEdit_ = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_CHILD | ES_AUTOHSCROLL,
+        0, 0, 100, 28,
+        hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_SEARCH_EDIT)),
+        GetModuleHandleW(nullptr), nullptr
+    );
+    SendMessageW(searchEdit_, WM_SETFONT, reinterpret_cast<WPARAM>(fonts_.body), TRUE);
+    SendMessageW(searchEdit_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"搜索节点名称 / 地址 / 协议"));
+
+    initTray();
+
+    bool shouldAuto = (autoConnectArg_ && isAdmin_) ||
+                      (state_.settings.autoConnectOnStartup && (!state_.settings.tunMode || isAdmin_));
+    if (shouldAuto) {
+        startConnectAsync();
+    }
+}
+
+void MainWindow::onSize(int w, int h) {
+    clientW_ = w;
+    clientH_ = h;
+    updateSearchLayout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::refreshTheme() {
+    auto mode = state_.settings.themeMode;
+    isDark_ = (mode == AppThemeMode::Dark) ||
+              (mode == AppThemeMode::System && WinSys::isSystemDarkTheme());
+    colors_ = isDark_ ? UiColors::dark() : UiColors::light();
+    if (hwnd_) WinSys::applyTitleBarTheme(hwnd_, isDark_);
+}
+
+void MainWindow::persistState() {
+    saveStateToFile(WinSys::getDataDir() + L"\\state.json", state_);
+}
+
+const ProxyNode* MainWindow::selectedNode() const {
+    if (state_.nodes.empty()) return nullptr;
+    for (const auto& n : state_.nodes) {
+        if (n.id == state_.selectedNodeId) return &n;
+    }
+    return &state_.nodes.front();
+}
+
+std::string MainWindow::buildCurrentConfigJson() const {
+    return SingBoxConfigBuilder::buildJson(
+        selectedNode(),
+        state_.settings,
+        state_.rules,
+        ruleSetPaths_.isReady() ? &ruleSetPaths_ : nullptr,
+        wideToUtf8(core_.logFilePath())
+    );
+}
+
+void MainWindow::showToast(const std::wstring& msg) {
+    toastText_ = msg;
+    toastUntil_ = GetTickCount() + 2200;
+    SetTimer(hwnd_, TIMER_TOAST, 2200, nullptr);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::appendLog(const std::string& line) {
+    logs_.push_back(line);
+    while (logs_.size() > kMaxLogs) logs_.pop_front();
+    if (windowVisible_ && currentTab_ == 2) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void MainWindow::setError(const std::string& err) {
+    lastError_ = err;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::initTray() {
+    if (trayAdded_) return;
+    nid_ = {};
+    nid_.cbSize = sizeof(nid_);
+    nid_.hWnd = hwnd_;
+    nid_.uID = 1;
+    nid_.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid_.uCallbackMessage = WM_APP_TRAY;
+    nid_.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
+    wcscpy_s(nid_.szTip, L"MHBOX - 未连接");
+    Shell_NotifyIconW(NIM_ADD, &nid_);
+    trayAdded_ = true;
+    updateTrayTooltip();
+}
+
+void MainWindow::updateTrayTooltip() {
+    if (!trayAdded_) return;
+    std::wstring status = isConnected_ ? L"已连接" : L"未连接";
+    const ProxyNode* sel = selectedNode();
+    std::wstring nodeName = (state_.settings.routingMode == GlobalRoutingMode::Direct)
+        ? L"直连"
+        : (sel ? utf8ToWide(sel->name) : L"无节点");
+    std::wstring tunTag = state_.settings.tunMode ? L" [TUN]" : L"";
+    std::wstring tip = L"MHBOX - " + status + tunTag + L" (" + nodeName + L")";
+    wcsncpy_s(nid_.szTip, tip.c_str(), _TRUNCATE);
+    nid_.uFlags = NIF_TIP;
+    Shell_NotifyIconW(NIM_MODIFY, &nid_);
+}
+
+void MainWindow::removeTray() {
+    if (!trayAdded_) return;
+    Shell_NotifyIconW(NIM_DELETE, &nid_);
+    trayAdded_ = false;
+}
+
+void MainWindow::showMainWindow() {
+    windowVisible_ = true;
+    ShowWindow(hwnd_, SW_RESTORE);
+    ShowWindow(hwnd_, SW_SHOW);
+    SetForegroundWindow(hwnd_);
+    if (isConnected_ && !trafficMon_.isRunning()) {
+        HWND h = hwnd_;
+        trafficMon_.start(state_.settings.clashApiPort, [h](const TrafficSnapshot& s) {
+            PostMessageW(h, WM_APP_TRAFFIC, 0, reinterpret_cast<LPARAM>(new TrafficSnapshot(s)));
+        });
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::hideToTray() {
+    windowVisible_ = false;
+    trafficMon_.stop();
+    ShowWindow(hwnd_, SW_HIDE);
+    WinSys::trimProcessMemory();
+}
+
+void MainWindow::onTrayEvent(LPARAM lp) {
+    if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) {
+        showMainWindow();
+    } else if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) {
+        showTrayContextMenu();
+    }
+}
+
+void MainWindow::showTrayContextMenu() {
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, M_TRAY_SHOW, L"显示 MHBOX");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, M_TRAY_TOGGLE_CONN, isConnected_ ? L"断开代理" : L"连接代理");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+    auto m = state_.settings.routingMode;
+    AppendMenuW(menu, MF_STRING | (m == GlobalRoutingMode::Config ? MF_CHECKED : 0), M_ROUTE_CONFIG, L"路由：配置");
+    AppendMenuW(menu, MF_STRING | (m == GlobalRoutingMode::Proxy ? MF_CHECKED : 0), M_ROUTE_PROXY, L"路由：代理");
+    AppendMenuW(menu, MF_STRING | (m == GlobalRoutingMode::Direct ? MF_CHECKED : 0), M_ROUTE_DIRECT, L"路由：直连");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (state_.settings.tunMode ? MF_CHECKED : 0), M_TRAY_TUN, L"虚拟网卡 (TUN)");
+    AppendMenuW(menu, MF_STRING, M_TRAY_COPY_CMD, L"复制终端代理命令");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, M_TRAY_QUIT, L"退出");
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    SetForegroundWindow(hwnd_);
+    TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    PostMessageW(hwnd_, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+}
+
+void MainWindow::onKeyDown(WPARAM vk) {
+    if (vk == VK_ESCAPE && searchOpen_) {
+        closeSearch();
+    } else if ((GetKeyState(VK_CONTROL) & 0x8000) && vk == 'F') {
+        currentTab_ = 0;
+        openSearch();
+    } else if ((GetKeyState(VK_CONTROL) & 0x8000) && vk == 'V' && currentTab_ == 0 && !searchOpen_) {
+        importClipboard();
+    }
+}
+
+void MainWindow::onCommand(WPARAM wp, LPARAM) {
+    int id = LOWORD(wp);
+    int code = HIWORD(wp);
+
+    if (id == ID_SEARCH_EDIT && code == EN_CHANGE) {
+        searchQuery_ = getWindowTextStr(searchEdit_);
+        scrollY_[0] = 0;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    switch (id) {
+    case M_ROUTE_CONFIG: setRoutingMode(GlobalRoutingMode::Config); break;
+    case M_ROUTE_PROXY: setRoutingMode(GlobalRoutingMode::Proxy); break;
+    case M_ROUTE_DIRECT: setRoutingMode(GlobalRoutingMode::Direct); break;
+    case M_ADD_URI: showAddUriDialog(); break;
+    case M_ADD_SUB: showAddSubDialog(); break;
+    case M_ADD_MANUAL: showManualNodeDialog(); break;
+    case M_STACK_MIXED:
+        state_.settings.tunStack = TunStack::Mixed;
+        persistState();
+        restartIfConnected();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case M_STACK_SYSTEM:
+        state_.settings.tunStack = TunStack::System;
+        persistState();
+        restartIfConnected();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case M_STACK_GVISOR:
+        state_.settings.tunStack = TunStack::Gvisor;
+        persistState();
+        restartIfConnected();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case M_THEME_SYS:
+        state_.settings.themeMode = AppThemeMode::System;
+        persistState();
+        refreshTheme();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case M_THEME_LIGHT:
+        state_.settings.themeMode = AppThemeMode::Light;
+        persistState();
+        refreshTheme();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case M_THEME_DARK:
+        state_.settings.themeMode = AppThemeMode::Dark;
+        persistState();
+        refreshTheme();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case M_TRAY_SHOW: showMainWindow(); break;
+    case M_TRAY_TOGGLE_CONN: toggleConnection(); break;
+    case M_TRAY_TUN: setTunMode(!state_.settings.tunMode); break;
+    case M_TRAY_COPY_CMD:
+        WinSys::copyTextToClipboard(hwnd_, WinSys::buildPowerShellProxyCommand(state_.settings.mixedPort));
+        showToast(L"已复制 PowerShell 代理命令");
+        break;
+    case M_TRAY_QUIT:
+        shutdown();
+        DestroyWindow(hwnd_);
+        break;
+    }
+}
+
+void MainWindow::openSearch() {
+    searchOpen_ = true;
+    ShowWindow(searchEdit_, SW_SHOW);
+    updateSearchLayout();
+    SetFocus(searchEdit_);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::closeSearch() {
+    searchOpen_ = false;
+    searchQuery_.clear();
+    SetWindowTextW(searchEdit_, L"");
+    ShowWindow(searchEdit_, SW_HIDE);
+    SetFocus(hwnd_);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::updateSearchLayout() {
+    if (!searchEdit_ || !searchOpen_) return;
+    int topH = dpiScale(kTopBarPx, dpi_);
+    int x = dpiScale(16, dpi_);
+    int w = std::max(100, clientW_ - dpiScale(130, dpi_));
+    int eh = dpiScale(26, dpi_);
+    int y = (topH - eh) / 2;
+    SetWindowPos(searchEdit_, nullptr, x, y, w, eh, SWP_NOZORDER);
+}
+
+void MainWindow::toggleConnection() {
+    if (isBusy_) return;
+    if (isConnected_) {
+        disconnectSync();
+    } else {
+        startConnectAsync();
+    }
+}
+
+void MainWindow::startConnectAsync() {
+    if (isBusy_) return;
+    if (state_.settings.routingMode != GlobalRoutingMode::Direct && !selectedNode()) {
+        setError("请先添加并选择一个节点，或将全局路由切换为「直连」");
+        return;
+    }
+    isBusy_ = true;
+    lastError_.clear();
+    hasRealDelay_ = false;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+
+    HWND h = hwnd_;
+    AppSettings settingsCopy = state_.settings;
+    std::vector<RoutingRule> rulesCopy = state_.rules;
+    std::optional<ProxyNode> nodeCopy;
+    if (const ProxyNode* sn = selectedNode()) nodeCopy = *sn;
+    bool wasRunning = isConnected_ || core_.isRunning();
+    RuleSetPaths rsCopy = ruleSetPaths_;
+    std::wstring logPathW = core_.logFilePath();
+
+    std::thread([this, h, settingsCopy, rulesCopy, nodeCopy, wasRunning, rsCopy, logPathW]() mutable {
+        auto* res = new ConnectResult();
+        std::string preErr;
+        bool needAdmin = false;
+        if (!core_.validateStartPrerequisites(settingsCopy, preErr, needAdmin)) {
+            res->ok = false;
+            res->needAdmin = needAdmin;
+            res->err = preErr;
+            PostMessageW(h, WM_APP_CONNECT_DONE, 0, reinterpret_cast<LPARAM>(res));
+            return;
+        }
+        if (wasRunning) {
+            trafficMon_.stop();
+            core_.stop({settingsCopy.mixedPort});
+        }
+        int newMixed = findAvailablePort(settingsCopy.mixedPort, 17780);
+        int newApi = findAvailablePort(settingsCopy.clashApiPort, 17781, newMixed);
+        if (newMixed != settingsCopy.mixedPort || newApi != settingsCopy.clashApiPort) {
+            res->newMixedPort = newMixed;
+            res->newApiPort = newApi;
+            settingsCopy.mixedPort = newMixed;
+            settingsCopy.clashApiPort = newApi;
+        }
+        if (!rsCopy.isReady()) {
+            rsCopy = WinSys::resolveRuleSetPaths();
+        }
+        std::string json = SingBoxConfigBuilder::buildJson(
+            nodeCopy ? &(*nodeCopy) : nullptr,
+            settingsCopy,
+            rulesCopy,
+            rsCopy.isReady() ? &rsCopy : nullptr,
+            wideToUtf8(logPathW)
+        );
+        res->ok = core_.start(json, settingsCopy, res->err, res->needAdmin);
+        PostMessageW(h, WM_APP_CONNECT_DONE, 0, reinterpret_cast<LPARAM>(res));
+    }).detach();
+}
+
+void MainWindow::disconnectSync() {
+    isBusy_ = true;
+    hasRealDelay_ = false;
+    trafficMon_.stop();
+    traffic_ = TrafficSnapshot{};
+    core_.stop({state_.settings.mixedPort});
+    bool clean = core_.cleanupOrphans();
+    isConnected_ = false;
+    isBusy_ = false;
+    if (!clean) {
+        lastError_ = "检测到后台仍残留高权限 sing-box.exe 进程未能关闭，请以管理员身份重新打开或结束该进程";
+    } else {
+        lastError_.clear();
+    }
+    updateTrayTooltip();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::restartIfConnected() {
+    if (isConnected_) startConnectAsync();
+}
+
+void MainWindow::selectNode(const std::string& nodeId) {
+    if (state_.selectedNodeId == nodeId) return;
+    state_.selectedNodeId = nodeId;
+    hasRealDelay_ = false;
+    persistState();
+    updateTrayTooltip();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    restartIfConnected();
+}
+
+void MainWindow::setRoutingMode(GlobalRoutingMode mode) {
+    if (state_.settings.routingMode == mode) return;
+    state_.settings.routingMode = mode;
+    persistState();
+    updateTrayTooltip();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    restartIfConnected();
+}
+
+void MainWindow::setTunMode(bool enabled) {
+    if (state_.settings.tunMode == enabled) return;
+    if (enabled && !isAdmin_) {
+        lastError_ = "虚拟网卡模式需要管理员权限创建 WinTUN 网卡";
+        needsAdminPrompt_ = true;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        promptAdminRelaunch(true, false);
+        return;
+    }
+    state_.settings.tunMode = enabled;
+    lastError_.clear();
+    persistState();
+    updateTrayTooltip();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    restartIfConnected();
+}
+
+void MainWindow::promptAdminRelaunch(bool enableTun, bool cleanupOnly) {
+    std::wstring msg = cleanupOnly
+        ? L"检测到上次遗留的高权限 sing-box.exe 进程仍在运行。\n是否以管理员身份重启 MHBOX 自动清理？"
+        : L"虚拟网卡（TUN）模式需要管理员权限创建 WinTUN 网卡。\n是否立即以管理员身份重启并自动开启？";
+    if (MessageBoxW(hwnd_, msg.c_str(), L"需要管理员权限", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) {
+        if (enableTun && !state_.settings.tunMode) {
+            state_.settings.tunMode = true;
+        }
+        persistState();
+        shutdown();
+        if (WinSys::relaunchAsAdmin(!cleanupOnly)) {
+            DestroyWindow(hwnd_);
+        }
+    }
+}
+
+void MainWindow::testAllNodesAsync() {
+    if (isTestingAll_ || state_.nodes.empty()) return;
+    isTestingAll_ = true;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+
+    auto nodes = state_.nodes;
+    HWND h = hwnd_;
+    std::thread([nodes, h]() {
+        std::atomic<size_t> idx{0};
+        int workerCount = static_cast<int>(std::min<size_t>(8, nodes.size()));
+        std::vector<std::thread> workers;
+        for (int i = 0; i < workerCount; ++i) {
+            workers.emplace_back([&]() {
+                for (;;) {
+                    size_t k = idx.fetch_add(1);
+                    if (k >= nodes.size()) break;
+                    int ms = NetTools::tcpPing(nodes[k].server, nodes[k].port, 3000);
+                    auto* item = new PingItem{nodes[k].id, ms};
+                    PostMessageW(h, WM_APP_PING_ITEM, 0, reinterpret_cast<LPARAM>(item));
+                }
+            });
+        }
+        for (auto& t : workers) t.join();
+        PostMessageW(h, WM_APP_PING_DONE, 0, 0);
+    }).detach();
+}
+
+void MainWindow::sortNodesByLatency() {
+    if (state_.nodes.size() <= 1) return;
+    auto score = [](const ProxyNode& n) -> int {
+        if (!n.latencyMs.has_value()) return 999998;
+        if (*n.latencyMs < 0) return 999999;
+        return *n.latencyMs;
+    };
+    std::vector<std::string> groupOrder;
+    std::map<std::string, std::vector<ProxyNode>> grouped;
+    for (const auto& n : state_.nodes) {
+        if (grouped.find(n.group) == grouped.end()) groupOrder.push_back(n.group);
+        grouped[n.group].push_back(n);
+    }
+    state_.nodes.clear();
+    for (const auto& g : groupOrder) {
+        auto& list = grouped[g];
+        std::stable_sort(list.begin(), list.end(), [&](const ProxyNode& a, const ProxyNode& b) {
+            return score(a) < score(b);
+        });
+        for (auto& n : list) state_.nodes.push_back(std::move(n));
+    }
+    persistState();
+    showToast(L"已按延迟从低到高排序");
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::testRealDelayAsync() {
+    if (!isConnected_ || isTestingRealDelay_) return;
+    isTestingRealDelay_ = true;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    int port = state_.settings.mixedPort;
+    std::string url = state_.settings.testUrl;
+    HWND h = hwnd_;
+    std::thread([port, url, h]() {
+        int ms = NetTools::testRealProxyDelay(port, url, 5000);
+        PostMessageW(h, WM_APP_REAL_DELAY, static_cast<WPARAM>(ms), 0);
+    }).detach();
+}
+
+void MainWindow::importSmartText(const std::string& raw) {
+    std::string t = trimAscii(raw);
+    if (t.empty()) {
+        showToast(L"内容为空");
+        return;
+    }
+    std::string low = toLowerAscii(t);
+    if (low.rfind("http://", 0) == 0 || low.rfind("https://", 0) == 0) {
+        std::string baseName = wideToUtf8(guessSubName(t));
+        std::string uniqueName = baseName;
+        int suffix = 2;
+        auto nameExists = [&](const std::string& nm) {
+            for (const auto& s : state_.subscriptions) {
+                if (s.name == nm) return true;
+            }
+            return false;
+        };
+        while (nameExists(uniqueName)) {
+            uniqueName = baseName + " (" + std::to_string(suffix++) + ")";
+        }
+        Subscription sub{"sub_" + std::to_string(nowMicros()), uniqueName, t, "", 0};
+        std::string id = sub.id;
+        state_.subscriptions.push_back(std::move(sub));
+        persistState();
+        refreshSubscriptionAsync(id);
+        return;
+    }
+
+    auto parsed = UriParser::parseMany(t, "本地节点");
+    if (parsed.empty()) {
+        showToast(L"未识别到有效的节点链接");
+        return;
+    }
+    if (state_.selectedNodeId.empty()) {
+        state_.selectedNodeId = parsed.front().id;
+    }
+    int count = static_cast<int>(parsed.size());
+    for (auto& n : parsed) state_.nodes.push_back(std::move(n));
+    persistState();
+    showToast(L"成功导入 " + std::to_wstring(count) + L" 个节点");
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::importClipboard() {
+    std::wstring txt = WinSys::readTextFromClipboard(hwnd_);
+    if (txt.empty()) {
+        showToast(L"剪贴板为空");
+        return;
+    }
+    importSmartText(wideToUtf8(txt));
+}
+
+void MainWindow::addSampleNodes() {
+    const std::string samples =
+        "vless://11111111-1111-1111-1111-111111111111@demo-hk.example.com:443?encryption=none&security=tls&sni=demo-hk.example.com&type=ws&path=%2Fws#香港-演示节点-01\n"
+        "trojan://demo-pass@demo-jp.example.com:443?sni=demo-jp.example.com#日本-演示节点-02\n"
+        "hysteria2://demo-pass@demo-sg.example.com:443?sni=demo-sg.example.com#新加坡-演示节点-03\n";
+    auto parsed = UriParser::parseMany(samples, "示例分组");
+    if (!parsed.empty()) {
+        if (state_.selectedNodeId.empty()) state_.selectedNodeId = parsed.front().id;
+        for (auto& n : parsed) state_.nodes.push_back(std::move(n));
+        persistState();
+        showToast(L"已添加 3 个示例演示节点");
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void MainWindow::showAddUriDialog() {
+    std::wstring val;
+    if (UiDialogs::showMultilineInput(hwnd_, L"粘贴节点链接", L"支持多行 URI、Base64 订阅内容或订阅 URL：", val)) {
+        importSmartText(wideToUtf8(val));
+    }
+}
+
+void MainWindow::showAddSubDialog() {
+    std::wstring name, url;
+    if (UiDialogs::showTwoFieldInput(hwnd_, L"添加订阅链接", L"订阅名称（可选）：", L"", L"订阅 URL：", L"", name, url)) {
+        std::string u = trimAscii(wideToUtf8(url));
+        if (u.empty()) return;
+        std::string baseName = trimAscii(wideToUtf8(name));
+        if (baseName.empty()) baseName = wideToUtf8(guessSubName(u));
+        std::string uniqueName = baseName;
+        int suffix = 2;
+        auto nameExists = [&](const std::string& nm) {
+            for (const auto& s : state_.subscriptions) {
+                if (s.name == nm) return true;
+            }
+            return false;
+        };
+        while (nameExists(uniqueName)) uniqueName = baseName + " (" + std::to_string(suffix++) + ")";
+        Subscription sub{"sub_" + std::to_string(nowMicros()), uniqueName, u, "", 0};
+        std::string id = sub.id;
+        state_.subscriptions.push_back(std::move(sub));
+        persistState();
+        refreshSubscriptionAsync(id);
+    }
+}
+
+void MainWindow::showManualNodeDialog() {
+    ProxyNode node;
+    if (UiDialogs::showManualNode(hwnd_, node)) {
+        if (state_.selectedNodeId.empty()) state_.selectedNodeId = node.id;
+        state_.nodes.push_back(std::move(node));
+        persistState();
+        showToast(L"已创建节点");
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void MainWindow::refreshSubscriptionAsync(const std::string& subId) {
+    const Subscription* found = nullptr;
+    for (const auto& s : state_.subscriptions) {
+        if (s.id == subId) {
+            found = &s;
+            break;
+        }
+    }
+    if (!found) return;
+    std::string subName = found->name;
+    std::string subUrl = found->url;
+    refreshingGroups_.insert(subName);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    appendLog("[MHBOX] 正在拉取订阅: " + subName);
+
+    int proxyPort = isConnected_ ? state_.settings.mixedPort : 0;
+    HWND h = hwnd_;
+    std::thread([subId, subName, subUrl, proxyPort, h]() {
+        auto* res = new SubResult();
+        res->subId = subId;
+        res->subName = subName;
+        std::string body, err;
+        if (NetTools::httpGet(subUrl, proxyPort, 15000, body, err)) {
+            res->nodes = UriParser::parseMany(body, subName);
+            res->status = static_cast<int>(res->nodes.size());
+        } else {
+            res->status = -1;
+            res->err = err;
+        }
+        PostMessageW(h, WM_APP_SUB_DONE, 0, reinterpret_cast<LPARAM>(res));
+    }).detach();
+}
+
+void MainWindow::refreshGroupAsync(const std::string& groupName) {
+    for (const auto& s : state_.subscriptions) {
+        if (s.name == groupName) {
+            refreshSubscriptionAsync(s.id);
+            return;
+        }
+    }
+}
+
+void MainWindow::deleteSubscription(const std::string& groupName) {
+    std::wstring msg = L"确定删除订阅「" + utf8ToWide(groupName) + L"」及其所有节点吗？";
+    if (MessageBoxW(hwnd_, msg.c_str(), L"删除订阅", MB_OKCANCEL | MB_ICONWARNING) != IDOK) return;
+
+    const ProxyNode* sel = selectedNode();
+    bool affected = (sel && sel->group == groupName);
+
+    state_.subscriptions.erase(
+        std::remove_if(state_.subscriptions.begin(), state_.subscriptions.end(),
+                       [&](const Subscription& s) { return s.name == groupName; }),
+        state_.subscriptions.end()
+    );
+    state_.nodes.erase(
+        std::remove_if(state_.nodes.begin(), state_.nodes.end(),
+                       [&](const ProxyNode& n) { return n.group == groupName; }),
+        state_.nodes.end()
+    );
+    bool selExists = false;
+    for (const auto& n : state_.nodes) {
+        if (n.id == state_.selectedNodeId) {
+            selExists = true;
+            break;
+        }
+    }
+    if (!selExists) state_.selectedNodeId = state_.nodes.empty() ? "" : state_.nodes.front().id;
+    persistState();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (affected && isConnected_) {
+        if (state_.selectedNodeId.empty() && state_.settings.routingMode != GlobalRoutingMode::Direct) {
+            disconnectSync();
+        } else {
+            startConnectAsync();
+        }
+    }
+}
+
+void MainWindow::openNodeDetail(const std::string& nodeId) {
+    auto it = std::find_if(state_.nodes.begin(), state_.nodes.end(),
+                           [&](const ProxyNode& n) { return n.id == nodeId; });
+    if (it == state_.nodes.end()) return;
+    auto act = UiDialogs::showNodeDetail(hwnd_, *it);
+    if (act == UiDialogs::NodeDetailAction::CopyUri) {
+        if (!it->rawUri.empty()) {
+            WinSys::copyTextToClipboard(hwnd_, utf8ToWide(it->rawUri));
+            showToast(L"已复制节点链接");
+        } else {
+            showToast(L"该节点为手动创建，无原始链接");
+        }
+    } else if (act == UiDialogs::NodeDetailAction::Rename) {
+        std::wstring nextName;
+        if (UiDialogs::showSingleInput(hwnd_, L"重命名节点", L"节点名称：", utf8ToWide(it->name), nextName)) {
+            std::string trimmed = trimAscii(wideToUtf8(nextName));
+            if (!trimmed.empty()) {
+                it->name = trimmed;
+                persistState();
+                updateTrayTooltip();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+        }
+    } else if (act == UiDialogs::NodeDetailAction::Delete) {
+        bool wasSelected = (state_.selectedNodeId == nodeId);
+        state_.nodes.erase(it);
+        if (wasSelected) state_.selectedNodeId = state_.nodes.empty() ? "" : state_.nodes.front().id;
+        persistState();
+        updateTrayTooltip();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (wasSelected && isConnected_) {
+            if (state_.selectedNodeId.empty() && state_.settings.routingMode != GlobalRoutingMode::Direct) {
+                disconnectSync();
+            } else {
+                startConnectAsync();
+            }
+        }
+    }
+}
+
+void MainWindow::updateRuleSetsAsync() {
+    if (isUpdatingRules_) return;
+    isUpdatingRules_ = true;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    appendLog("[MHBOX] 正在更新中国大陆规则集 (.srs)...");
+
+    std::wstring dataDir = WinSys::getDataDir();
+    int proxyPort = isConnected_ ? state_.settings.mixedPort : 0;
+    HWND h = hwnd_;
+    std::thread([dataDir, proxyPort, h]() {
+        auto* res = new RulesResult();
+        res->ok = NetTools::downloadRuleSets(dataDir, proxyPort, res->paths, res->err);
+        PostMessageW(h, WM_APP_RULES_DONE, 0, reinterpret_cast<LPARAM>(res));
+    }).detach();
+}
+
+void MainWindow::showAddRuleDialog() {
+    RoutingRule r;
+    if (UiDialogs::showAddRule(hwnd_, r)) {
+        state_.rules.push_back(std::move(r));
+        persistState();
+        showToast(L"已添加规则");
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        restartIfConnected();
+    }
+}
+
+void MainWindow::showConfigJsonPreview() {
+    UiDialogs::showTextPreview(hwnd_, L"sing-box 配置预览", utf8ToWide(buildCurrentConfigJson()));
+}
+
+void MainWindow::showRoutingMenu(int x, int y) {
+    HMENU menu = CreatePopupMenu();
+    auto m = state_.settings.routingMode;
+    AppendMenuW(menu, MF_STRING | (m == GlobalRoutingMode::Config ? MF_CHECKED : 0), M_ROUTE_CONFIG, L"配置（规则与国内分流）");
+    AppendMenuW(menu, MF_STRING | (m == GlobalRoutingMode::Proxy ? MF_CHECKED : 0), M_ROUTE_PROXY, L"代理（全部走节点）");
+    AppendMenuW(menu, MF_STRING | (m == GlobalRoutingMode::Direct ? MF_CHECKED : 0), M_ROUTE_DIRECT, L"直连（不经节点）");
+    POINT pt{x, y};
+    ClientToScreen(hwnd_, &pt);
+    TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+}
+
+void MainWindow::showAddMenu(int x, int y) {
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, M_ADD_URI, L"粘贴节点链接");
+    AppendMenuW(menu, MF_STRING, M_ADD_SUB, L"添加订阅链接");
+    AppendMenuW(menu, MF_STRING, M_ADD_MANUAL, L"手动创建节点");
+    POINT pt{x, y};
+    ClientToScreen(hwnd_, &pt);
+    TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+}
+
+void MainWindow::showTunStackMenu(int x, int y) {
+    HMENU menu = CreatePopupMenu();
+    auto s = state_.settings.tunStack;
+    AppendMenuW(menu, MF_STRING | (s == TunStack::Mixed ? MF_CHECKED : 0), M_STACK_MIXED, L"混合 (Mixed)");
+    AppendMenuW(menu, MF_STRING | (s == TunStack::System ? MF_CHECKED : 0), M_STACK_SYSTEM, L"系统 (System)");
+    AppendMenuW(menu, MF_STRING | (s == TunStack::Gvisor ? MF_CHECKED : 0), M_STACK_GVISOR, L"gVisor");
+    POINT pt{x, y};
+    ClientToScreen(hwnd_, &pt);
+    TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+}
+
+void MainWindow::showThemeMenu(int x, int y) {
+    HMENU menu = CreatePopupMenu();
+    auto t = state_.settings.themeMode;
+    AppendMenuW(menu, MF_STRING | (t == AppThemeMode::System ? MF_CHECKED : 0), M_THEME_SYS, L"跟随系统");
+    AppendMenuW(menu, MF_STRING | (t == AppThemeMode::Light ? MF_CHECKED : 0), M_THEME_LIGHT, L"浅色");
+    AppendMenuW(menu, MF_STRING | (t == AppThemeMode::Dark ? MF_CHECKED : 0), M_THEME_DARK, L"深色");
+    POINT pt{x, y};
+    ClientToScreen(hwnd_, &pt);
+    TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+}
+
+void MainWindow::addHit(const RECT& r, int action, const std::string& payload) {
+    hits_.push_back(HitRegion{r, action, payload});
+}
+
+void MainWindow::addScrollHit(const RECT& r, const RECT& clip, int action, const std::string& payload) {
+    RECT inter{};
+    if (IntersectRect(&inter, &r, &clip)) {
+        hits_.push_back(HitRegion{inter, action, payload});
+    }
+}
+
+void MainWindow::onMouseMove(int x, int y) {
+    POINT pt{x, y};
+    bool overClickable = false;
+    for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
+        if (PtInRect(&it->rect, pt)) {
+            overClickable = true;
+            break;
+        }
+    }
+    SetCursor(LoadCursorW(nullptr, overClickable ? IDC_HAND : IDC_ARROW));
+}
+
+void MainWindow::onMouseWheel(int delta) {
+    int step = dpiScale(44, dpi_);
+    if (currentTab_ == 2) {
+        int maxLs = std::max(0, static_cast<int>(logs_.size()) - 10);
+        if (delta > 0) logScroll_ = std::min(maxLs, logScroll_ + 3);
+        else logScroll_ = std::max(0, logScroll_ - 3);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    int& sy = scrollY_[currentTab_];
+    int ms = maxScroll_[currentTab_];
+    if (ms <= 0) return;
+    sy = std::clamp(sy - (delta > 0 ? step : -step), 0, ms);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::onLButtonDown(int x, int y) {
+    POINT pt{x, y};
+    HitRegion hit{};
+    bool found = false;
+    for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
+        if (PtInRect(&it->rect, pt)) {
+            hit = *it;
+            found = true;
+            break;
+        }
+    }
+    if (!found) return;
+
+    switch (hit.action) {
+    case ACT_TAB: {
+        int next = std::atoi(hit.payload.c_str());
+        if (next != currentTab_) {
+            if (searchOpen_ && next != 0) closeSearch();
+            currentTab_ = next;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        break;
+    }
+    case ACT_TOP_SEARCH: openSearch(); break;
+    case ACT_TOP_SEARCH_CLOSE: closeSearch(); break;
+    case ACT_TOP_CLIPBOARD: importClipboard(); break;
+    case ACT_TOP_ADD: showAddMenu(hit.rect.right, hit.rect.bottom); break;
+    case ACT_TOP_JSON: showConfigJsonPreview(); break;
+    case ACT_TOP_RESET_RULES:
+        state_.rules = RoutingRule::defaultPreset();
+        persistState();
+        showToast(L"已恢复默认分流预设");
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        restartIfConnected();
+        break;
+    case ACT_TOP_ADD_RULE: showAddRuleDialog(); break;
+    case ACT_TOP_COPY_LOGS: {
+        if (!logs_.empty()) {
+            std::string all;
+            for (const auto& l : logs_) { all += l; all += "\r\n"; }
+            WinSys::copyTextToClipboard(hwnd_, utf8ToWide(all));
+            showToast(L"已复制全部日志");
+        }
+        break;
+    }
+    case ACT_TOP_CLEAR_LOGS:
+        logs_.clear();
+        logScroll_ = 0;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+
+    case ACT_TOGGLE_CONNECT: toggleConnection(); break;
+    case ACT_PICK_ROUTING: showRoutingMenu(hit.rect.left, hit.rect.bottom); break;
+    case ACT_TOGGLE_TUN: setTunMode(!state_.settings.tunMode); break;
+    case ACT_TEST_ALL: testAllNodesAsync(); break;
+    case ACT_SORT_LATENCY: sortNodesByLatency(); break;
+    case ACT_TEST_REAL_DELAY: testRealDelayAsync(); break;
+    case ACT_COPY_PS_CMD:
+        WinSys::copyTextToClipboard(hwnd_, WinSys::buildPowerShellProxyCommand(state_.settings.mixedPort));
+        showToast(L"已复制 PowerShell 代理命令");
+        break;
+    case ACT_DISMISS_ERROR:
+        lastError_.clear();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case ACT_CLEANUP_ADMIN: promptAdminRelaunch(false, true); break;
+
+    case ACT_GROUP_TOGGLE:
+        if (collapsedGroups_.count(hit.payload)) collapsedGroups_.erase(hit.payload);
+        else collapsedGroups_.insert(hit.payload);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case ACT_GROUP_REFRESH: refreshGroupAsync(hit.payload); break;
+    case ACT_GROUP_DELETE: deleteSubscription(hit.payload); break;
+    case ACT_NODE_SELECT: selectNode(hit.payload); break;
+    case ACT_NODE_DETAIL: openNodeDetail(hit.payload); break;
+    case ACT_ADD_SAMPLES: addSampleNodes(); break;
+
+    case ACT_TOGGLE_BYPASS_CN:
+        state_.settings.bypassCn = !state_.settings.bypassCn;
+        persistState();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (state_.settings.routingMode == GlobalRoutingMode::Config) restartIfConnected();
+        break;
+    case ACT_UPDATE_RULESETS: updateRuleSetsAsync(); break;
+    case ACT_RULE_TOGGLE:
+        for (auto& r : state_.rules) {
+            if (r.id == hit.payload) { r.enabled = !r.enabled; break; }
+        }
+        persistState();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        restartIfConnected();
+        break;
+    case ACT_RULE_DELETE:
+        state_.rules.erase(
+            std::remove_if(state_.rules.begin(), state_.rules.end(),
+                           [&](const RoutingRule& r) { return r.id == hit.payload; }),
+            state_.rules.end()
+        );
+        persistState();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        restartIfConnected();
+        break;
+
+    case ACT_SET_MIXED_PORT: {
+        std::wstring out;
+        if (UiDialogs::showSingleInput(hwnd_, L"本地混合代理端口", L"请输入端口（1024 - 65535）：",
+                                       std::to_wstring(state_.settings.mixedPort), out)) {
+            int p = std::atoi(wideToUtf8(out).c_str());
+            if (p < 1024 || p > 65535) {
+                showToast(L"端口范围必须在 1024-65535");
+            } else if (p == state_.settings.clashApiPort) {
+                showToast(L"不能与 Clash API 端口相同");
+            } else {
+                state_.settings.mixedPort = p;
+                persistState();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                restartIfConnected();
+            }
+        }
+        break;
+    }
+    case ACT_SET_API_PORT: {
+        std::wstring out;
+        if (UiDialogs::showSingleInput(hwnd_, L"Clash API 端口", L"请输入端口（1024 - 65535）：",
+                                       std::to_wstring(state_.settings.clashApiPort), out)) {
+            int p = std::atoi(wideToUtf8(out).c_str());
+            if (p < 1024 || p > 65535) {
+                showToast(L"端口范围必须在 1024-65535");
+            } else if (p == state_.settings.mixedPort) {
+                showToast(L"不能与混合代理端口相同");
+            } else {
+                state_.settings.clashApiPort = p;
+                persistState();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                restartIfConnected();
+            }
+        }
+        break;
+    }
+    case ACT_SET_AUTO_SYSPROXY:
+        state_.settings.autoSystemProxy = !state_.settings.autoSystemProxy;
+        persistState();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        restartIfConnected();
+        break;
+    case ACT_SET_TUN_STACK: showTunStackMenu(hit.rect.right, hit.rect.bottom); break;
+    case ACT_SET_TUN_STRICT:
+        state_.settings.tunStrictRoute = !state_.settings.tunStrictRoute;
+        persistState();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (state_.settings.tunMode) restartIfConnected();
+        break;
+    case ACT_SET_ADMIN_RELAUNCH: promptAdminRelaunch(true, false); break;
+    case ACT_SET_MINIMIZE_TRAY:
+        state_.settings.minimizeToTray = !state_.settings.minimizeToTray;
+        persistState();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case ACT_SET_LAUNCH_STARTUP: {
+        bool next = !state_.settings.launchAtStartup;
+        if (WinSys::setLaunchAtStartup(next)) {
+            state_.settings.launchAtStartup = next;
+            persistState();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        } else {
+            showToast(L"更新开机自启失败");
+        }
+        break;
+    }
+    case ACT_SET_AUTO_CONNECT:
+        state_.settings.autoConnectOnStartup = !state_.settings.autoConnectOnStartup;
+        persistState();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case ACT_SET_CREATE_SHORTCUT: {
+        std::wstring path, err;
+        if (WinSys::createDesktopShortcut(path, err)) showToast(L"已创建桌面快捷方式 MHBOX.lnk");
+        else showToast(err);
+        break;
+    }
+    case ACT_SET_TEST_URL: {
+        std::wstring out;
+        if (UiDialogs::showSingleInput(hwnd_, L"真连接测试 URL", L"请输入 HTTP/HTTPS 测试地址：",
+                                       utf8ToWide(state_.settings.testUrl), out)) {
+            std::string u = trimAscii(wideToUtf8(out));
+            if (!u.empty()) {
+                state_.settings.testUrl = u;
+                persistState();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+        }
+        break;
+    }
+    case ACT_SET_THEME: showThemeMenu(hit.rect.right, hit.rect.bottom); break;
+    case ACT_SET_VERBOSE_LOG:
+        state_.settings.verboseLog = !state_.settings.verboseLog;
+        persistState();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        restartIfConnected();
+        break;
+    }
+}
+
+void MainWindow::onPaint() {
+    PAINTSTRUCT ps{};
+    HDC hdc = BeginPaint(hwnd_, &ps);
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) {
+        EndPaint(hwnd_, &ps);
+        return;
+    }
+
+    // 双缓冲离屏绘制，杜绝一切闪烁
+    HDC mem = CreateCompatibleDC(hdc);
+    HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+    HGDIOBJ oldBmp = SelectObject(mem, bmp);
+
+    HBRUSH bgBr = CreateSolidBrush(colors_.bg);
+    FillRect(mem, &rc, bgBr);
+    DeleteObject(bgBr);
+
+    hits_.clear();
+    fonts_.ensure(dpi_);
+
+    int topH = dpiScale(kTopBarPx, dpi_);
+    int navH = dpiScale(kNavBarPx, dpi_);
+    int contentH = std::max(0, h - topH - navH);
+    RECT clipArea{0, topH, w, h - navH};
+
+    if (currentTab_ == 2) {
+        paintDataTab(mem, w, topH, contentH);
+    } else {
+        SaveDC(mem);
+        IntersectClipRect(mem, clipArea.left, clipArea.top, clipArea.right, clipArea.bottom);
+        int totalH = 0;
+        if (currentTab_ == 0) totalH = paintHomeTab(mem, w, topH - scrollY_[0], clipArea);
+        else if (currentTab_ == 1) totalH = paintConfigTab(mem, w, topH - scrollY_[1], clipArea);
+        else if (currentTab_ == 3) totalH = paintSettingsTab(mem, w, topH - scrollY_[3], clipArea);
+        RestoreDC(mem, -1);
+
+        int ms = std::max(0, totalH - contentH);
+        maxScroll_[currentTab_] = ms;
+        if (scrollY_[currentTab_] > ms) scrollY_[currentTab_] = ms;
+
+        // 极细滚动条
+        if (ms > 0 && contentH > 40) {
+            int barW = dpiScale(3, dpi_);
+            int trackH = contentH - dpiScale(8, dpi_);
+            int thumbH = std::max(dpiScale(28, dpi_), static_cast<int>(static_cast<double>(trackH) * contentH / totalH));
+            int thumbY = topH + dpiScale(4, dpi_) + static_cast<int>((trackH - thumbH) * (static_cast<double>(scrollY_[currentTab_]) / ms));
+            RECT thumb{w - barW - dpiScale(2, dpi_), thumbY, w - dpiScale(2, dpi_), thumbY + thumbH};
+            fillRoundRect(mem, thumb, 2, blendColor(colors_.bg, colors_.textMuted, 110));
+        }
+    }
+
+    paintTopBar(mem, w, topH);
+    paintBottomNav(mem, w, h, navH);
+
+    // 底部浮动轻提示 Toast
+    if (!toastText_.empty() && GetTickCount() < toastUntil_) {
+        int tw = std::min(w - dpiScale(48, dpi_), dpiScale(260, dpi_));
+        int th = dpiScale(34, dpi_);
+        RECT tr{(w - tw) / 2, h - navH - th - dpiScale(12, dpi_), (w + tw) / 2, h - navH - dpiScale(12, dpi_)};
+        fillRoundRect(mem, tr, th / 2, isDark_ ? RGB(58, 58, 62) : RGB(44, 44, 46));
+        drawTextRect(mem, toastText_, tr, RGB(255, 255, 255), fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
+    BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(hwnd_, &ps);
+}
+
+void MainWindow::paintTopBar(HDC hdc, int w, int topH) {
+    RECT bg{0, 0, w, topH};
+    HBRUSH br = CreateSolidBrush(colors_.bg);
+    FillRect(hdc, &bg, br);
+    DeleteObject(br);
+
+    auto drawIconBtn = [&](int rightX, const wchar_t* label, int action) -> int {
+        int bw = dpiScale(30, dpi_);
+        int bh = dpiScale(30, dpi_);
+        RECT r{rightX - bw, (topH - bh) / 2, rightX, (topH + bh) / 2};
+        drawTextRect(hdc, label, r, colors_.text, fonts_.bodyBold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        addHit(r, action);
+        return r.left - dpiScale(4, dpi_);
+    };
+
+    int rx = w - dpiScale(10, dpi_);
+    if (currentTab_ == 0) {
+        if (searchOpen_) {
+            RECT box{dpiScale(12, dpi_), dpiScale(9, dpi_), w - dpiScale(106, dpi_), topH - dpiScale(9, dpi_)};
+            fillRoundRect(hdc, box, dpiScale(8, dpi_), colors_.card, colors_.divider);
+            rx = drawIconBtn(rx, L"✕", ACT_TOP_SEARCH_CLOSE);
+        } else {
+            drawTextRect(hdc, L"MHBOX", {dpiScale(16, dpi_), 0, w / 2, topH}, colors_.text, fonts_.title);
+            rx = drawIconBtn(rx, L"＋", ACT_TOP_ADD);
+            rx = drawIconBtn(rx, L"📋", ACT_TOP_CLIPBOARD);
+            if (!state_.nodes.empty()) {
+                rx = drawIconBtn(rx, L"⌕", ACT_TOP_SEARCH);
+            }
+        }
+    } else if (currentTab_ == 1) {
+        drawTextRect(hdc, L"配置", {dpiScale(16, dpi_), 0, w / 2, topH}, colors_.text, fonts_.title);
+        rx = drawIconBtn(rx, L"＋", ACT_TOP_ADD_RULE);
+        rx = drawIconBtn(rx, L"↺", ACT_TOP_RESET_RULES);
+        rx = drawIconBtn(rx, L"{ }", ACT_TOP_JSON);
+    } else if (currentTab_ == 2) {
+        drawTextRect(hdc, L"数据", {dpiScale(16, dpi_), 0, w / 2, topH}, colors_.text, fonts_.title);
+        rx = drawIconBtn(rx, L"🗑", ACT_TOP_CLEAR_LOGS);
+        rx = drawIconBtn(rx, L"⎘", ACT_TOP_COPY_LOGS);
+    } else {
+        drawTextRect(hdc, L"设置", {dpiScale(16, dpi_), 0, w / 2, topH}, colors_.text, fonts_.title);
+    }
+}
+
+void MainWindow::paintBottomNav(HDC hdc, int w, int h, int navH) {
+    int y0 = h - navH;
+    RECT bg{0, y0, w, h};
+    HBRUSH br = CreateSolidBrush(colors_.navBg);
+    FillRect(hdc, &bg, br);
+    DeleteObject(br);
+    drawHLine(hdc, 0, w, y0, colors_.divider);
+
+    const wchar_t* labels[4] = {L"首页", L"配置", L"数据", L"设置"};
+    const wchar_t* icons[4] = {L"⌂", L"▤", L"▥", L"⚙"};
+    int colW = w / 4;
+    for (int i = 0; i < 4; ++i) {
+        bool active = (currentTab_ == i);
+        RECT cell{i * colW, y0, (i == 3 ? w : (i + 1) * colW), h};
+        if (active) {
+            int pw = std::min(colW - dpiScale(16, dpi_), dpiScale(56, dpi_));
+            int ph = dpiScale(26, dpi_);
+            int cx = (cell.left + cell.right) / 2;
+            RECT pill{cx - pw / 2, y0 + dpiScale(6, dpi_), cx + pw / 2, y0 + dpiScale(6, dpi_) + ph};
+            fillRoundRect(hdc, pill, ph / 2, blendColor(colors_.navBg, colors_.primary, isDark_ ? 65 : 32));
+        }
+        RECT ir{cell.left, y0 + dpiScale(5, dpi_), cell.right, y0 + dpiScale(33, dpi_)};
+        drawTextRect(hdc, icons[i], ir, active ? colors_.primary : colors_.textMuted, fonts_.bodyBold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        RECT lr{cell.left, y0 + dpiScale(33, dpi_), cell.right, h - dpiScale(4, dpi_)};
+        drawTextRect(hdc, labels[i], lr, active ? colors_.primary : colors_.textMuted, fonts_.nav, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        addHit(cell, ACT_TAB, std::to_string(i));
+    }
+}
+
+int MainWindow::paintHomeTab(HDC hdc, int w, int yStart, const RECT& clip) {
+    int pad = dpiScale(kPadPx, dpi_);
+    int cw = w - pad * 2;
+    int r = dpiScale(kCardRadiusPx, dpi_);
+    int y = yStart + dpiScale(4, dpi_);
+
+    // 1. 顶部控制卡片
+    int connRowH = dpiScale(64, dpi_);
+    int rateStripH = isConnected_ ? dpiScale(40, dpi_) : 0;
+    int routeRowH = dpiScale(44, dpi_);
+    int tunRowH = dpiScale(52, dpi_);
+    int pingRowH = dpiScale(44, dpi_);
+    int ctrlH = connRowH + rateStripH + routeRowH + tunRowH + pingRowH;
+    RECT ctrlCard{pad, y, pad + cw, y + ctrlH};
+    fillRoundRect(hdc, ctrlCard, r, colors_.card);
+
+    // 连接状态行
+    const ProxyNode* sel = selectedNode();
+    fillCircle(hdc, pad + dpiScale(20, dpi_), y + connRowH / 2, dpiScale(5, dpi_),
+               isConnected_ ? colors_.green : colors_.textMuted);
+    std::wstring statusTxt = isBusy_ ? (isConnected_ ? L"正在断开..." : L"正在连接...")
+                                     : (isConnected_ ? L"已连接" : L"未连接");
+    RECT stRc{pad + dpiScale(34, dpi_), y + dpiScale(12, dpi_), pad + cw - dpiScale(72, dpi_), y + dpiScale(34, dpi_)};
+    drawTextRect(hdc, statusTxt, stRc, colors_.text, fonts_.bodyBold);
+
+    if (isConnected_ && state_.settings.tunMode) {
+        RECT tbadge{pad + dpiScale(94, dpi_), y + dpiScale(15, dpi_), pad + dpiScale(130, dpi_), y + dpiScale(31, dpi_)};
+        fillRoundRect(hdc, tbadge, dpiScale(4, dpi_), blendColor(colors_.card, colors_.purple, 40));
+        drawTextRect(hdc, L"TUN", tbadge, colors_.purple, fonts_.badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    std::wstring subTxt = (state_.settings.routingMode == GlobalRoutingMode::Direct)
+        ? L"直连模式（不经过节点）"
+        : (sel ? utf8ToWide(sel->name) : L"尚未选择节点");
+    RECT subRc{pad + dpiScale(34, dpi_), y + dpiScale(34, dpi_), pad + cw - dpiScale(72, dpi_), y + dpiScale(52, dpi_)};
+    drawTextRect(hdc, subTxt, subRc, colors_.textMuted, fonts_.smallFont);
+
+    RECT swConn{pad + cw - dpiScale(60, dpi_), y + (connRowH - dpiScale(26, dpi_)) / 2,
+                pad + cw - dpiScale(12, dpi_), y + (connRowH + dpiScale(26, dpi_)) / 2};
+    drawIosSwitch(hdc, swConn, isConnected_, colors_.green, colors_.switchOff);
+    addScrollHit(swConn, clip, ACT_TOGGLE_CONNECT);
+    y += connRowH;
+
+    // 连接后实时速率与真连接测试条
+    if (isConnected_) {
+        RECT strip{pad + dpiScale(12, dpi_), y, pad + cw - dpiScale(12, dpi_), y + dpiScale(32, dpi_)};
+        fillRoundRect(hdc, strip, dpiScale(8, dpi_), colors_.cardSub);
+        std::wstring rateStr = L"↑ " + NetTools::formatBytes(traffic_.upBytesPerSec) + L"/s    ↓ " +
+                               NetTools::formatBytes(traffic_.downBytesPerSec) + L"/s";
+        RECT rr{strip.left + dpiScale(10, dpi_), strip.top, strip.right - dpiScale(116, dpi_), strip.bottom};
+        drawTextRect(hdc, rateStr, rr, colors_.text, fonts_.smallFont);
+
+        RECT cmdRc{strip.right - dpiScale(112, dpi_), strip.top, strip.right - dpiScale(82, dpi_), strip.bottom};
+        drawTextRect(hdc, L">_", cmdRc, colors_.primary, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        addScrollHit(cmdRc, clip, ACT_COPY_PS_CMD);
+
+        std::wstring delayTxt = isTestingRealDelay_ ? L"测速中..."
+            : (!hasRealDelay_ ? L"真连接测试" : (realDelayMs_ < 0 ? L"超时" : (std::to_wstring(realDelayMs_) + L" ms")));
+        COLORREF dc = (!hasRealDelay_ || isTestingRealDelay_) ? colors_.primary : latencyColor(realDelayMs_, colors_);
+        RECT dr{strip.right - dpiScale(82, dpi_), strip.top, strip.right - dpiScale(8, dpi_), strip.bottom};
+        drawTextRect(hdc, delayTxt, dr, dc, fonts_.smallFont, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        addScrollHit(dr, clip, ACT_TEST_REAL_DELAY);
+        y += rateStripH;
+    }
+
+    // 全局路由行
+    drawHLine(hdc, pad + dpiScale(14, dpi_), pad + cw, y, colors_.divider);
+    RECT routeRc{pad, y, pad + cw, y + routeRowH};
+    drawTextRect(hdc, L"全局路由", {pad + dpiScale(16, dpi_), y, pad + cw / 2, y + routeRowH}, colors_.text, fonts_.body);
+    drawTextRect(hdc, routingModeLabel(state_.settings.routingMode),
+                 {pad + cw / 2, y, pad + cw - dpiScale(28, dpi_), y + routeRowH},
+                 colors_.textMuted, fonts_.body, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    drawCardChevron(hdc, pad + cw - dpiScale(16, dpi_), y + routeRowH / 2, colors_.textMuted);
+    addScrollHit(routeRc, clip, ACT_PICK_ROUTING);
+    y += routeRowH;
+
+    // 虚拟网卡 (TUN) 行
+    drawHLine(hdc, pad + dpiScale(14, dpi_), pad + cw, y, colors_.divider);
+    drawTextRect(hdc, L"虚拟网卡 (TUN)", {pad + dpiScale(16, dpi_), y + dpiScale(7, dpi_), pad + cw - dpiScale(66, dpi_), y + dpiScale(28, dpi_)}, colors_.text, fonts_.body);
+    std::wstring tunSub = state_.settings.tunMode
+        ? (L"已启用 · 按「" + routingModeLabel(state_.settings.routingMode) + L"」接管全局流量")
+        : (isAdmin_ ? L"接管全部应用流量，搭配全局路由使用" : L"接管全部应用流量（开启需管理员权限）");
+    drawTextRect(hdc, tunSub, {pad + dpiScale(16, dpi_), y + dpiScale(28, dpi_), pad + cw - dpiScale(66, dpi_), y + dpiScale(46, dpi_)}, colors_.textMuted, fonts_.smallFont);
+    RECT swTun{pad + cw - dpiScale(56, dpi_), y + (tunRowH - dpiScale(24, dpi_)) / 2,
+               pad + cw - dpiScale(12, dpi_), y + (tunRowH + dpiScale(24, dpi_)) / 2};
+    drawIosSwitch(hdc, swTun, state_.settings.tunMode, colors_.purple, colors_.switchOff);
+    addScrollHit(swTun, clip, ACT_TOGGLE_TUN);
+    y += tunRowH;
+
+    // 连通性测试行
+    drawHLine(hdc, pad + dpiScale(14, dpi_), pad + cw, y, colors_.divider);
+    RECT pingRc{pad, y, pad + cw - dpiScale(42, dpi_), y + pingRowH};
+    drawTextRect(hdc, isTestingAll_ ? L"连通性测试（测试中...）" : L"连通性测试",
+                 {pad + dpiScale(16, dpi_), y, pad + cw - dpiScale(56, dpi_), y + pingRowH}, colors_.text, fonts_.body);
+    addScrollHit(pingRc, clip, ACT_TEST_ALL);
+    if (state_.nodes.size() > 1) {
+        RECT sortRc{pad + cw - dpiScale(48, dpi_), y, pad + cw - dpiScale(14, dpi_), y + pingRowH};
+        drawTextRect(hdc, L"⇅", sortRc, colors_.primary, fonts_.bodyBold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        addScrollHit(sortRc, clip, ACT_SORT_LATENCY);
+    }
+    y += pingRowH + dpiScale(10, dpi_);
+
+    // 2. 错误横幅
+    if (!lastError_.empty()) {
+        int eh = core_.hasResidualOrphan() ? dpiScale(66, dpi_) : dpiScale(46, dpi_);
+        RECT errRc{pad, y, pad + cw, y + eh};
+        fillRoundRect(hdc, errRc, dpiScale(11, dpi_), colors_.redBg, colors_.redBorder);
+        drawTextRect(hdc, utf8ToWide(lastError_),
+                     {pad + dpiScale(12, dpi_), y + dpiScale(6, dpi_), pad + cw - dpiScale(34, dpi_), y + dpiScale(42, dpi_)},
+                     colors_.red, fonts_.smallFont, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL);
+        RECT closeRc{pad + cw - dpiScale(30, dpi_), y + dpiScale(6, dpi_), pad + cw - dpiScale(6, dpi_), y + dpiScale(30, dpi_)};
+        drawTextRect(hdc, L"✕", closeRc, colors_.red, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        addScrollHit(closeRc, clip, ACT_DISMISS_ERROR);
+        if (core_.hasResidualOrphan()) {
+            RECT admRc{pad + dpiScale(12, dpi_), y + dpiScale(42, dpi_), pad + cw - dpiScale(16, dpi_), y + eh - dpiScale(4, dpi_)};
+            drawTextRect(hdc, L"以管理员身份重启并清理残留 →", admRc, colors_.primary, fonts_.smallFont);
+            addScrollHit(admRc, clip, ACT_CLEANUP_ADMIN);
+        }
+        y += eh + dpiScale(10, dpi_);
+    }
+
+    // 3. 节点列表（按分组 + 搜索过滤）
+    std::wstring qLower = searchQuery_;
+    for (wchar_t& c : qLower) c = towlower(c);
+
+    std::vector<std::string> groupOrder;
+    std::map<std::string, std::vector<const ProxyNode*>> grouped;
+    for (const auto& n : state_.nodes) {
+        if (!qLower.empty()) {
+            std::wstring hay = utf8ToWide(n.name + " " + n.server + " " + protocolToName(n.protocol));
+            for (wchar_t& c : hay) c = towlower(c);
+            if (hay.find(qLower) == std::wstring::npos) continue;
+        }
+        if (grouped.find(n.group) == grouped.end()) groupOrder.push_back(n.group);
+        grouped[n.group].push_back(&n);
+    }
+
+    if (state_.nodes.empty()) {
+        int empH = dpiScale(170, dpi_);
+        RECT emp{pad, y, pad + cw, y + empH};
+        fillRoundRect(hdc, emp, r, colors_.card);
+        drawTextRect(hdc, L"还没有可用节点", {pad, y + dpiScale(26, dpi_), pad + cw, y + dpiScale(52, dpi_)},
+                     colors_.text, fonts_.bodyBold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        drawTextRect(hdc, L"支持 VLESS / VMess / Trojan / SS / Hysteria2 链接及订阅",
+                     {pad + dpiScale(16, dpi_), y + dpiScale(56, dpi_), pad + cw - dpiScale(16, dpi_), y + dpiScale(78, dpi_)},
+                     colors_.textMuted, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        int bw = dpiScale(116, dpi_);
+        int bh = dpiScale(34, dpi_);
+        RECT b1{w / 2 - bw - dpiScale(6, dpi_), y + dpiScale(98, dpi_), w / 2 - dpiScale(6, dpi_), y + dpiScale(98, dpi_) + bh};
+        fillRoundRect(hdc, b1, bh / 2, colors_.primary);
+        drawTextRect(hdc, L"剪贴板导入", b1, RGB(255, 255, 255), fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        addScrollHit(b1, clip, ACT_TOP_CLIPBOARD);
+
+        RECT b2{w / 2 + dpiScale(6, dpi_), y + dpiScale(98, dpi_), w / 2 + dpiScale(6, dpi_) + bw, y + dpiScale(98, dpi_) + bh};
+        fillRoundRect(hdc, b2, bh / 2, colors_.card, colors_.primary);
+        drawTextRect(hdc, L"添加示例节点", b2, colors_.primary, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        addScrollHit(b2, clip, ACT_ADD_SAMPLES);
+        y += empH + dpiScale(14, dpi_);
+    } else if (groupOrder.empty()) {
+        RECT emp{pad, y, pad + cw, y + dpiScale(64, dpi_)};
+        fillRoundRect(hdc, emp, r, colors_.card);
+        drawTextRect(hdc, L"没有匹配的节点", emp, colors_.textMuted, fonts_.body, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        y += dpiScale(78, dpi_);
+    } else {
+        std::set<std::string> subNames;
+        for (const auto& s : state_.subscriptions) subNames.insert(s.name);
+        const ProxyNode* activeSel = selectedNode();
+
+        for (const auto& gName : groupOrder) {
+            const auto& list = grouped[gName];
+            bool collapsed = collapsedGroups_.count(gName) > 0;
+            bool isSub = subNames.count(gName) > 0;
+            bool refreshing = refreshingGroups_.count(gName) > 0;
+
+            int gh = dpiScale(26, dpi_);
+            std::wstring gTitle = (collapsed ? L"▸ " : L"▾ ") + utf8ToWide(gName) +
+                                  L" (" + std::to_wstring(list.size()) + L")";
+            RECT gRc{pad + dpiScale(4, dpi_), y, pad + cw - dpiScale(68, dpi_), y + gh};
+            drawTextRect(hdc, gTitle, gRc, colors_.textMuted, fonts_.section);
+            addScrollHit(gRc, clip, ACT_GROUP_TOGGLE, gName);
+
+            if (isSub) {
+                RECT rfRc{pad + cw - dpiScale(58, dpi_), y, pad + cw - dpiScale(30, dpi_), y + gh};
+                drawTextRect(hdc, refreshing ? L"…" : L"↻", rfRc, colors_.primary, fonts_.bodyBold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                if (!refreshing) addScrollHit(rfRc, clip, ACT_GROUP_REFRESH, gName);
+                RECT dlRc{pad + cw - dpiScale(28, dpi_), y, pad + cw, y + gh};
+                drawTextRect(hdc, L"🗑", dlRc, colors_.red, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                addScrollHit(dlRc, clip, ACT_GROUP_DELETE, gName);
+            }
+            y += gh + dpiScale(4, dpi_);
+
+            if (!collapsed) {
+                int rowH = dpiScale(54, dpi_);
+                RECT card{pad, y, pad + cw, y + static_cast<int>(list.size()) * rowH};
+                fillRoundRect(hdc, card, r, colors_.card);
+
+                for (size_t i = 0; i < list.size(); ++i) {
+                    const ProxyNode* node = list[i];
+                    int ry = y + static_cast<int>(i) * rowH;
+                    bool isSel = (activeSel && activeSel->id == node->id);
+                    if (i > 0) drawHLine(hdc, pad + dpiScale(34, dpi_), pad + cw, ry, colors_.divider);
+
+                    if (isSel) {
+                        fillCircle(hdc, pad + dpiScale(16, dpi_), ry + rowH / 2, dpiScale(4, dpi_), colors_.primary);
+                    }
+
+                    int latW = node->latencyMs.has_value() ? dpiScale(50, dpi_) : 0;
+                    RECT nameRc{pad + dpiScale(30, dpi_), ry + dpiScale(9, dpi_),
+                                pad + cw - dpiScale(42, dpi_) - latW, ry + dpiScale(29, dpi_)};
+                    drawTextRect(hdc, utf8ToWide(node->name), nameRc, colors_.text, isSel ? fonts_.bodyBold : fonts_.body);
+
+                    COLORREF bc = protocolBadgeColor(node->protocol);
+                    std::wstring bl = protocolShortLabel(node->protocol);
+                    int bw = dpiScale(static_cast<int>(bl.size()) * 7 + 10, dpi_);
+                    RECT badgeRc{pad + dpiScale(30, dpi_), ry + dpiScale(31, dpi_),
+                                 pad + dpiScale(30, dpi_) + bw, ry + dpiScale(45, dpi_)};
+                    fillRoundRect(hdc, badgeRc, dpiScale(4, dpi_), blendColor(colors_.card, bc, 38));
+                    drawTextRect(hdc, bl, badgeRc, bc, fonts_.badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+                    RECT hostRc{badgeRc.right + dpiScale(6, dpi_), ry + dpiScale(30, dpi_),
+                                pad + cw - dpiScale(42, dpi_) - latW, ry + dpiScale(46, dpi_)};
+                    drawTextRect(hdc, utf8ToWide(node->server + ":" + std::to_string(node->port)),
+                                 hostRc, colors_.textMuted, fonts_.smallFont);
+
+                    if (node->latencyMs.has_value()) {
+                        int ms = *node->latencyMs;
+                        std::wstring lt = (ms < 0) ? L"超时" : (std::to_wstring(ms) + L"ms");
+                        RECT lr{pad + cw - dpiScale(38, dpi_) - latW, ry, pad + cw - dpiScale(36, dpi_), ry + rowH};
+                        drawTextRect(hdc, lt, lr, latencyColor(ms, colors_), fonts_.smallFont, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                    }
+
+                    RECT selHit{pad, ry, pad + cw - dpiScale(36, dpi_), ry + rowH};
+                    addScrollHit(selHit, clip, ACT_NODE_SELECT, node->id);
+
+                    RECT infoRc{pad + cw - dpiScale(34, dpi_), ry, pad + cw - dpiScale(4, dpi_), ry + rowH};
+                    drawTextRect(hdc, L"ⓘ", infoRc, colors_.primary, fonts_.bodyBold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    addScrollHit(infoRc, clip, ACT_NODE_DETAIL, node->id);
+                }
+                y += static_cast<int>(list.size()) * rowH;
+            }
+            y += dpiScale(12, dpi_);
+        }
+    }
+
+    return y - yStart + dpiScale(12, dpi_);
+}
+
+int MainWindow::paintConfigTab(HDC hdc, int w, int yStart, const RECT& clip) {
+    int pad = dpiScale(kPadPx, dpi_);
+    int cw = w - pad * 2;
+    int r = dpiScale(kCardRadiusPx, dpi_);
+    int y = yStart + dpiScale(4, dpi_);
+
+    // 国内分流卡片
+    int cardH = dpiScale(106, dpi_);
+    fillRoundRect(hdc, {pad, y, pad + cw, y + cardH}, r, colors_.card);
+    drawTextRect(hdc, L"绕过局域网及中国大陆",
+                 {pad + dpiScale(16, dpi_), y + dpiScale(10, dpi_), pad + cw - dpiScale(66, dpi_), y + dpiScale(32, dpi_)},
+                 colors_.text, fonts_.bodyBold);
+    drawTextRect(hdc, L"在「配置」模式下直连国内网站和 IP，并使用阿里 DNS",
+                 {pad + dpiScale(16, dpi_), y + dpiScale(32, dpi_), pad + cw - dpiScale(66, dpi_), y + dpiScale(52, dpi_)},
+                 colors_.textMuted, fonts_.smallFont);
+    RECT swBypass{pad + cw - dpiScale(56, dpi_), y + dpiScale(18, dpi_), pad + cw - dpiScale(12, dpi_), y + dpiScale(42, dpi_)};
+    drawIosSwitch(hdc, swBypass, state_.settings.bypassCn, colors_.green, colors_.switchOff);
+    addScrollHit(swBypass, clip, ACT_TOGGLE_BYPASS_CN);
+
+    drawHLine(hdc, pad + dpiScale(16, dpi_), pad + cw, y + dpiScale(62, dpi_), colors_.divider);
+    std::wstring dateStr = ruleSetDate_.empty() ? L"内置版本" : utf8ToWide(ruleSetDate_);
+    std::wstring rsTxt = ruleSetPaths_.isReady()
+        ? (L"● 规则集就绪 (geosite-cn / geoip-cn · " + dateStr + L")")
+        : L"● 规则集缺失，请点击右侧更新";
+    drawTextRect(hdc, rsTxt, {pad + dpiScale(16, dpi_), y + dpiScale(64, dpi_), pad + cw - dpiScale(94, dpi_), y + cardH},
+                 ruleSetPaths_.isReady() ? colors_.green : colors_.orange, fonts_.smallFont);
+    RECT updRc{pad + cw - dpiScale(92, dpi_), y + dpiScale(70, dpi_), pad + cw - dpiScale(10, dpi_), y + dpiScale(98, dpi_)};
+    fillRoundRect(hdc, updRc, dpiScale(8, dpi_), blendColor(colors_.card, colors_.primary, 28));
+    drawTextRect(hdc, isUpdatingRules_ ? L"更新中..." : L"更新规则集", updRc, colors_.primary, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (!isUpdatingRules_) addScrollHit(updRc, clip, ACT_UPDATE_RULESETS);
+    y += cardH + dpiScale(16, dpi_);
+
+    drawTextRect(hdc, L"自定义规则（优先级高于内置国内分流）",
+                 {pad + dpiScale(4, dpi_), y, pad + cw, y + dpiScale(22, dpi_)}, colors_.textMuted, fonts_.section);
+    y += dpiScale(26, dpi_);
+
+    if (state_.rules.empty()) {
+        RECT emp{pad, y, pad + cw, y + dpiScale(68, dpi_)};
+        fillRoundRect(hdc, emp, r, colors_.card);
+        drawTextRect(hdc, L"暂无规则，点击右上角 ＋ 添加", emp, colors_.textMuted, fonts_.body, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        y += dpiScale(82, dpi_);
+    } else {
+        int rowH = dpiScale(52, dpi_);
+        RECT card{pad, y, pad + cw, y + static_cast<int>(state_.rules.size()) * rowH};
+        fillRoundRect(hdc, card, r, colors_.card);
+        for (size_t i = 0; i < state_.rules.size(); ++i) {
+            const auto& rule = state_.rules[i];
+            int ry = y + static_cast<int>(i) * rowH;
+            if (i > 0) drawHLine(hdc, pad + dpiScale(14, dpi_), pad + cw, ry, colors_.divider);
+
+            COLORREF pc = rule.policy == RulePolicy::Proxy ? colors_.primary
+                        : (rule.policy == RulePolicy::Direct ? colors_.green : colors_.red);
+            RECT tagRc{pad + dpiScale(12, dpi_), ry + dpiScale(15, dpi_), pad + dpiScale(50, dpi_), ry + dpiScale(37, dpi_)};
+            fillRoundRect(hdc, tagRc, dpiScale(6, dpi_), blendColor(colors_.card, pc, 36));
+            drawTextRect(hdc, rulePolicyLabel(rule.policy), tagRc, pc, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            drawTextRect(hdc, utf8ToWide(rule.value),
+                         {pad + dpiScale(58, dpi_), ry + dpiScale(8, dpi_), pad + cw - dpiScale(92, dpi_), ry + dpiScale(28, dpi_)},
+                         rule.enabled ? colors_.text : colors_.textMuted, fonts_.body);
+            drawTextRect(hdc, utf8ToWide(ruleTypeLabel(rule.type)),
+                         {pad + dpiScale(58, dpi_), ry + dpiScale(29, dpi_), pad + cw - dpiScale(92, dpi_), ry + dpiScale(45, dpi_)},
+                         colors_.textMuted, fonts_.badge);
+
+            RECT swR{pad + cw - dpiScale(82, dpi_), ry + dpiScale(14, dpi_), pad + cw - dpiScale(42, dpi_), ry + dpiScale(38, dpi_)};
+            drawIosSwitch(hdc, swR, rule.enabled, colors_.primary, colors_.switchOff);
+            addScrollHit(swR, clip, ACT_RULE_TOGGLE, rule.id);
+
+            RECT delR{pad + cw - dpiScale(36, dpi_), ry, pad + cw - dpiScale(6, dpi_), ry + rowH};
+            drawTextRect(hdc, L"🗑", delR, colors_.red, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            addScrollHit(delR, clip, ACT_RULE_DELETE, rule.id);
+        }
+        y += static_cast<int>(state_.rules.size()) * rowH + dpiScale(14, dpi_);
+    }
+
+    return y - yStart + dpiScale(12, dpi_);
+}
+
+int MainWindow::paintDataTab(HDC hdc, int w, int yStart, int contentH) {
+    int pad = dpiScale(kPadPx, dpi_);
+    int gap = dpiScale(10, dpi_);
+    int cardW = (w - pad * 2 - gap) / 2;
+    int cardH = dpiScale(68, dpi_);
+    int r = dpiScale(kCardRadiusPx, dpi_);
+    int y = yStart + dpiScale(4, dpi_);
+
+    auto drawStat = [&](int x, int sy, const wchar_t* title, const std::wstring& val, COLORREF accent) {
+        RECT rc{x, sy, x + cardW, sy + cardH};
+        fillRoundRect(hdc, rc, r, colors_.card);
+        drawTextRect(hdc, title, {x + dpiScale(12, dpi_), sy + dpiScale(10, dpi_), x + cardW - dpiScale(10, dpi_), sy + dpiScale(28, dpi_)},
+                     accent, fonts_.smallFont);
+        drawTextRect(hdc, val, {x + dpiScale(12, dpi_), sy + dpiScale(32, dpi_), x + cardW - dpiScale(10, dpi_), sy + dpiScale(58, dpi_)},
+                     colors_.text, fonts_.statNum);
+    };
+
+    drawStat(pad, y, L"↓ 下载速率", NetTools::formatBytes(traffic_.downBytesPerSec) + L"/s", colors_.primary);
+    drawStat(pad + cardW + gap, y, L"↑ 上传速率", NetTools::formatBytes(traffic_.upBytesPerSec) + L"/s", colors_.green);
+    y += cardH + gap;
+    drawStat(pad, y, L"累计下载", NetTools::formatBytes(traffic_.totalDownBytes), colors_.purple);
+    drawStat(pad + cardW + gap, y, L"累计上传", NetTools::formatBytes(traffic_.totalUpBytes), colors_.orange);
+    y += cardH + dpiScale(14, dpi_);
+
+    std::wstring logTitle = L"内核日志 (" + std::to_wstring(logs_.size()) + L")";
+    drawTextRect(hdc, logTitle, {pad + dpiScale(4, dpi_), y, w - pad, y + dpiScale(20, dpi_)}, colors_.textMuted, fonts_.section);
+    y += dpiScale(24, dpi_);
+
+    int termBottom = yStart + contentH - dpiScale(12, dpi_);
+    if (termBottom > y + dpiScale(60, dpi_)) {
+        logTermRect_ = {pad, y, w - pad, termBottom};
+        fillRoundRect(hdc, logTermRect_, r, colors_.termBg);
+        if (logs_.empty()) {
+            drawTextRect(hdc, L"暂无日志输出", logTermRect_, colors_.textMuted, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        } else {
+            SaveDC(hdc);
+            IntersectClipRect(hdc, logTermRect_.left + 8, logTermRect_.top + 8, logTermRect_.right - 8, logTermRect_.bottom - 8);
+            int lineH = dpiScale(16, dpi_);
+            int ly = logTermRect_.bottom - dpiScale(10, dpi_) - lineH;
+            int total = static_cast<int>(logs_.size());
+            int startIdx = std::max(0, total - 1 - logScroll_);
+            for (int i = startIdx; i >= 0 && ly + lineH > logTermRect_.top; --i) {
+                const std::string& line = logs_[static_cast<size_t>(i)];
+                bool isErr = (line.find("ERROR") != std::string::npos || line.find("error") != std::string::npos ||
+                              line.find("FATAL") != std::string::npos || line.find("失败") != std::string::npos);
+                RECT lr{logTermRect_.left + dpiScale(10, dpi_), ly, logTermRect_.right - dpiScale(10, dpi_), ly + lineH};
+                drawTextRect(hdc, utf8ToWide(line), lr, isErr ? RGB(255, 105, 97) : colors_.termText, fonts_.mono);
+                ly -= lineH;
+            }
+            RestoreDC(hdc, -1);
+        }
+    }
+    return contentH;
+}
+
+int MainWindow::paintSettingsTab(HDC hdc, int w, int yStart, const RECT& clip) {
+    int pad = dpiScale(kPadPx, dpi_);
+    int cw = w - pad * 2;
+    int r = dpiScale(kCardRadiusPx, dpi_);
+    int rowH = dpiScale(44, dpi_);
+    int y = yStart + dpiScale(4, dpi_);
+
+    auto section = [&](const wchar_t* title) {
+        drawTextRect(hdc, title, {pad + dpiScale(6, dpi_), y, pad + cw, y + dpiScale(22, dpi_)}, colors_.textMuted, fonts_.section);
+        y += dpiScale(24, dpi_);
+    };
+    auto beginCard = [&](int count) -> int {
+        fillRoundRect(hdc, {pad, y, pad + cw, y + count * rowH}, r, colors_.card);
+        return y;
+    };
+    auto rowValue = [&](int ry, bool sep, const wchar_t* label, const std::wstring& val, int action, COLORREF valColor = CLR_INVALID) {
+        if (sep) drawHLine(hdc, pad + dpiScale(14, dpi_), pad + cw, ry, colors_.divider);
+        drawTextRect(hdc, label, {pad + dpiScale(16, dpi_), ry, pad + cw / 2 + dpiScale(20, dpi_), ry + rowH}, colors_.text, fonts_.body);
+        drawTextRect(hdc, val, {pad + cw / 2 - dpiScale(10, dpi_), ry, pad + cw - dpiScale(action != 0 ? 28 : 14, dpi_), ry + rowH},
+                     valColor == CLR_INVALID ? colors_.textMuted : valColor, fonts_.smallFont, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        if (action != 0) {
+            drawCardChevron(hdc, pad + cw - dpiScale(16, dpi_), ry + rowH / 2, colors_.textMuted);
+            addScrollHit({pad, ry, pad + cw, ry + rowH}, clip, action);
+        }
+    };
+    auto rowSwitch = [&](int ry, bool sep, const wchar_t* label, bool on, int action, COLORREF activeColor = CLR_INVALID) {
+        if (sep) drawHLine(hdc, pad + dpiScale(14, dpi_), pad + cw, ry, colors_.divider);
+        drawTextRect(hdc, label, {pad + dpiScale(16, dpi_), ry, pad + cw - dpiScale(64, dpi_), ry + rowH}, colors_.text, fonts_.body);
+        RECT sw{pad + cw - dpiScale(56, dpi_), ry + (rowH - dpiScale(24, dpi_)) / 2, pad + cw - dpiScale(12, dpi_), ry + (rowH + dpiScale(24, dpi_)) / 2};
+        drawIosSwitch(hdc, sw, on, activeColor == CLR_INVALID ? colors_.primary : activeColor, colors_.switchOff);
+        addScrollHit(sw, clip, action);
+    };
+
+    const auto& s = state_.settings;
+
+    section(L"代理与端口");
+    int cy = beginCard(3);
+    rowValue(cy, false, L"本地混合代理端口", std::to_wstring(s.mixedPort), ACT_SET_MIXED_PORT);
+    rowValue(cy + rowH, true, L"Clash API 端口", std::to_wstring(s.clashApiPort), ACT_SET_API_PORT);
+    rowSwitch(cy + rowH * 2, true, L"自动设置 Windows 系统代理", s.autoSystemProxy, ACT_SET_AUTO_SYSPROXY);
+    y += 3 * rowH + dpiScale(14, dpi_);
+
+    section(L"虚拟网卡 (TUN)");
+    cy = beginCard(4);
+    rowValue(cy, false, L"TUN 协议栈", tunStackLabel(s.tunStack), ACT_SET_TUN_STACK);
+    rowSwitch(cy + rowH, true, L"严格路由 (Strict Route)", s.tunStrictRoute, ACT_SET_TUN_STRICT, colors_.purple);
+    rowValue(cy + rowH * 2, true, L"管理员权限状态",
+             isAdmin_ ? L"已具备管理员权限" : L"普通权限（点击提权）",
+             isAdmin_ ? 0 : ACT_SET_ADMIN_RELAUNCH,
+             isAdmin_ ? colors_.green : colors_.orange);
+    rowValue(cy + rowH * 3, true, L"WinTUN 驱动状态",
+             core_.hasWintunDriver() ? L"已就绪 (wintun.dll)" : L"缺失",
+             0,
+             core_.hasWintunDriver() ? colors_.green : colors_.red);
+    y += 4 * rowH + dpiScale(14, dpi_);
+
+    section(L"Windows 桌面集成");
+    cy = beginCard(5);
+    rowSwitch(cy, false, L"关闭窗口最小化到托盘", s.minimizeToTray, ACT_SET_MINIMIZE_TRAY);
+    rowSwitch(cy + rowH, true, L"开机自动启动（静默托盘）", s.launchAtStartup, ACT_SET_LAUNCH_STARTUP);
+    rowSwitch(cy + rowH * 2, true, L"启动时自动连接", s.autoConnectOnStartup, ACT_SET_AUTO_CONNECT);
+    rowValue(cy + rowH * 3, true, L"复制终端代理命令", L"PowerShell", ACT_COPY_PS_CMD, colors_.primary);
+    rowValue(cy + rowH * 4, true, L"创建桌面快捷方式", L"MHBOX.lnk", ACT_SET_CREATE_SHORTCUT, colors_.primary);
+    y += 5 * rowH + dpiScale(14, dpi_);
+
+    section(L"测试与外观");
+    cy = beginCard(2);
+    rowValue(cy, false, L"真连接测试 URL", utf8ToWide(s.testUrl), ACT_SET_TEST_URL);
+    rowValue(cy + rowH, true, L"外观主题", themeModeLabel(s.themeMode), ACT_SET_THEME);
+    y += 2 * rowH + dpiScale(14, dpi_);
+
+    section(L"内核信息");
+    cy = beginCard(4);
+    rowValue(cy, false, L"sing-box 版本", utf8ToWide(coreVersion_), 0);
+    rowValue(cy + rowH, true, L"中国大陆规则集",
+             ruleSetPaths_.isReady() ? L"已就绪" : L"缺失", 0,
+             ruleSetPaths_.isReady() ? colors_.green : colors_.orange);
+    rowSwitch(cy + rowH * 2, true, L"详细内核日志 (Info)", s.verboseLog, ACT_SET_VERBOSE_LOG);
+    rowValue(cy + rowH * 3, true, L"关于 MHBOX", L"纯 Win32 C++ 超轻量版 v1.0.0", 0);
+    y += 4 * rowH + dpiScale(18, dpi_);
+
+    return y - yStart + dpiScale(12, dpi_);
+}
+
+} // namespace mhbox

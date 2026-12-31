@@ -550,11 +550,96 @@ class SettingsTab extends StatelessWidget {
               onChanged: (v) =>
                   controller.updateSettings(s.copyWith(verboseLog: v)),
             ),
+            if (Platform.isAndroid) ...[
+              _divider(theme),
+              ListTile(
+                dense: true,
+                title: const Text('检查更新'),
+                subtitle: Text(
+                  controller.isDownloadingUpdate
+                      ? '正在下载更新 (${(controller.updateProgress * 100).round()}%)...'
+                      : (controller.isCheckingUpdate
+                          ? '正在检查 GitHub 最新版本...'
+                          : (controller.availableUpdate != null
+                              ? '发现新版本 v${controller.availableUpdate!.version}，点击立即更新'
+                              : '当前已是最新版本 v${controller.appVersion}')),
+                  style: TextStyle(
+                    color: controller.availableUpdate != null
+                        ? const Color(0xFF007AFF)
+                        : null,
+                  ),
+                ),
+                trailing: controller.isCheckingUpdate ||
+                        controller.isDownloadingUpdate
+                    ? const CupertinoActivityIndicator(radius: 8)
+                    : Icon(
+                        CupertinoIcons.chevron_right,
+                        size: 15,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                onTap: controller.isCheckingUpdate ||
+                        controller.isDownloadingUpdate
+                    ? null
+                    : () async {
+                        if (controller.availableUpdate == null) {
+                          final msg = await controller.checkForUpdates();
+                          if (context.mounted && msg != null) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(msg),
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                          }
+                        }
+                        final info = controller.availableUpdate;
+                        if (info != null && context.mounted) {
+                          final confirmed = await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: Text('发现新版本 v${info.version}'),
+                              content: SingleChildScrollView(
+                                child: Text(
+                                  info.notes.isNotEmpty
+                                      ? info.notes
+                                      : '包含最新功能优化与 Bug 修复，点击立即下载并覆盖升级。',
+                                ),
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(ctx, false),
+                                  child: const Text('稍后'),
+                                ),
+                                FilledButton(
+                                  onPressed: () => Navigator.pop(ctx, true),
+                                  child: const Text('立即更新'),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (confirmed == true) {
+                            final msg =
+                                await controller.downloadAndInstallUpdate();
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(msg),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            }
+                          }
+                        }
+                      },
+              ),
+            ],
             _divider(theme),
-            const ListTile(
+            ListTile(
               dense: true,
-              title: Text('关于 MHBOX'),
-              subtitle: Text('Flutter + sing-box 类 Shadowrocket 极简客户端 v1.0.0'),
+              title: const Text('关于 MHBOX'),
+              subtitle: Text(
+                'Flutter + sing-box 类 Shadowrocket 极简客户端 v${controller.appVersion}',
+              ),
             ),
           ]),
         ],

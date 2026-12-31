@@ -11,7 +11,37 @@
 
 namespace mhbox {
 
+constexpr const char* kAppVersion = "1.1.0";
+constexpr const char* kGithubReleaseApi =
+    "https://api.github.com/repos/MH-wlkj/MHBOX/releases/latest";
+
+struct UpdateReleaseInfo {
+    std::string tagName;
+    std::string version;
+    std::string notes;
+    std::string downloadUrl;
+    int64_t assetSize = 0;
+};
+
 namespace NetTools {
+
+bool isNewerVersion(const std::string& remoteTag, const std::string& currentVersion);
+
+bool checkLatestWindowsRelease(
+    const std::string& currentVersion,
+    int proxyPort,
+    UpdateReleaseInfo& outInfo,
+    bool& outHasUpdate,
+    std::string& outErr
+);
+
+bool httpDownloadToFile(
+    const std::string& url,
+    int proxyPort,
+    const std::wstring& destPath,
+    std::function<void(int64_t downloaded, int64_t total)> onProgress,
+    std::string& outErr
+);
 
 int tcpPing(const std::string& host, int port, int timeoutMs = 3000);
 

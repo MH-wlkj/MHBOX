@@ -12,6 +12,7 @@ import '../models/proxy_node.dart';
 import '../models/routing_rule.dart';
 import '../models/subscription.dart';
 import '../services/android_vpn_service.dart';
+import '../services/app_updater.dart';
 import '../services/core_service.dart';
 import '../services/desktop_bridge.dart';
 import '../services/latency_tester.dart';
@@ -78,6 +79,11 @@ class AppController extends ChangeNotifier {
   DateTime? _ruleSetUpdatedAt;
   String? _lastError;
   String _coreVersion = '检测中...';
+  String _appVersion = '1.1.0';
+  UpdateReleaseInfo? _availableUpdate;
+  bool _isCheckingUpdate = false;
+  bool _isDownloadingUpdate = false;
+  double _updateProgress = 0.0;
   TrafficSnapshot _snapshot = const TrafficSnapshot();
   final List<String> _logs = [];
 
@@ -101,6 +107,11 @@ class AppController extends ChangeNotifier {
   DateTime? get ruleSetUpdatedAt => _ruleSetUpdatedAt;
   String? get lastError => _lastError;
   String get coreVersion => _coreVersion;
+  String get appVersion => _appVersion;
+  UpdateReleaseInfo? get availableUpdate => _availableUpdate;
+  bool get isCheckingUpdate => _isCheckingUpdate;
+  bool get isDownloadingUpdate => _isDownloadingUpdate;
+  double get updateProgress => _updateProgress;
   String? get corePath => _core.corePath;
   TrafficSnapshot get traffic => _snapshot;
   List<String> get logs => List.unmodifiable(_logs);
@@ -202,6 +213,9 @@ class AppController extends ChangeNotifier {
     _ruleSetUpdatedAt =
         await RuleSetService.getLastUpdatedTime(corePath: _core.corePath);
     _coreVersion = await _core.getCoreVersion();
+    if (Platform.isAndroid) {
+      _appVersion = await AndroidSingBoxService.getAppVersion();
+    }
     _appendLog('[MHBOX] 内核状态: $_coreVersion');
     if (Platform.isAndroid) {
       _appendLog(
@@ -229,6 +243,94 @@ class AppController extends ChangeNotifier {
     }
 
     await DesktopBridge.notifyReady();
+
+    if (Platform.isAndroid) {
+      // 启动 2 秒后在后台静默检查一次 GitHub 新版本
+      unawaited(Future<void>.delayed(
+        const Duration(seconds: 2),
+        () => checkForUpdates(silent: true),
+      ));
+    }
+  }
+
+  /// 检查 GitHub Releases 是否有新版本 APK。
+  Future<String?> checkForUpdates({bool silent = false}) async {
+    if (!Platform.isAndroid || _isCheckingUpdate || _isDownloadingUpdate) {
+      return null;
+    }
+    _isCheckingUpdate = true;
+    if (!silent) notifyListeners();
+    try {
+      final info = await AppUpdater.checkLatestApkRelease(
+        currentVersion: _appVersion,
+        proxyPort: _isConnected ? _settings.mixedPort : null,
+      );
+      _availableUpdate = info;
+      if (info != null) {
+        return '发现新版本 v${info.version}';
+      }
+      return silent ? null : '当前已是最新版本 v$_appVersion';
+    } catch (e) {
+      if (!silent) {
+        return '检查更新失败：$e';
+      }
+      return null;
+    } finally {
+      _isCheckingUpdate = false;
+      notifyListeners();
+    }
+  }
+
+  /// 在应用内下载最新 APK 并调起系统安装器完成原地覆盖升级。
+  Future<String> downloadAndInstallUpdate() async {
+    final info = _availableUpdate;
+    if (info == null) return '暂无可用更新';
+    if (_isDownloadingUpdate) return '正在下载中...';
+
+    _isDownloadingUpdate = true;
+    _updateProgress = 0.0;
+    notifyListeners();
+    try {
+      final cacheDir = await AndroidSingBoxService.getCacheDir();
+      final apkPath =
+          '$cacheDir${Platform.pathSeparator}updates${Platform.pathSeparator}MHBOX-v${info.version}.apk';
+      final cachedFile = File(apkPath);
+
+      // 若已完整下载过同一版本 APK（如上次授权未知来源后返回），直接复用秒装
+      final alreadyDownloaded = await cachedFile.exists() &&
+          info.assetSize > 0 &&
+          await cachedFile.length() == info.assetSize;
+      if (!alreadyDownloaded) {
+        await AppUpdater.downloadApk(
+          url: info.downloadUrl,
+          savePath: apkPath,
+          proxyPort: _isConnected ? _settings.mixedPort : null,
+          onProgress: (received, total) {
+            if (total > 0) {
+              _updateProgress = (received / total).clamp(0.0, 1.0);
+              notifyListeners();
+            }
+          },
+        );
+      }
+
+      _updateProgress = 1.0;
+      notifyListeners();
+      final status = await AndroidSingBoxService.installApk(apkPath);
+      if (status == 'NEED_PERMISSION') {
+        return '请先开启「允许安装未知应用」权限，返回后再次点击立即更新即可安装';
+      }
+      return '已下载完成，正在拉起系统安装界面';
+    } on PlatformException catch (e) {
+      return e.message ?? '拉起安装器失败';
+    } on StateError catch (e) {
+      return e.message;
+    } catch (e) {
+      return '更新失败：$e';
+    } finally {
+      _isDownloadingUpdate = false;
+      notifyListeners();
+    }
   }
 
   void _syncTrayState() {

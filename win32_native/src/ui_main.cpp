@@ -18,6 +18,7 @@ namespace {
 
 constexpr int ID_SEARCH_EDIT = 5001;
 constexpr UINT_PTR TIMER_TOAST = 1;
+constexpr UINT_PTR TIMER_AUTO_UPDATE = 2;
 
 constexpr int kTopBarPx = 50;
 constexpr int kNavBarPx = 58;
@@ -73,6 +74,8 @@ enum ActionId {
     ACT_SET_TEST_URL,
     ACT_SET_THEME,
     ACT_SET_VERBOSE_LOG,
+    ACT_CHECK_UPDATE,
+    ACT_PROMPT_UPDATE,
 };
 
 enum MenuId {
@@ -119,6 +122,20 @@ struct SubResult {
 struct RulesResult {
     bool ok = false;
     RuleSetPaths paths;
+    std::string err;
+};
+
+struct UpdateCheckResult {
+    bool ok = false;
+    bool silent = false;
+    bool hasUpdate = false;
+    UpdateReleaseInfo info;
+    std::string err;
+};
+
+struct UpdateDownloadResult {
+    bool ok = false;
+    std::wstring filePath;
     std::string err;
 };
 
@@ -305,6 +322,9 @@ LRESULT MainWindow::wndProc(UINT msg, WPARAM wp, LPARAM lp) {
             KillTimer(hwnd_, TIMER_TOAST);
             toastText_.clear();
             InvalidateRect(hwnd_, nullptr, FALSE);
+        } else if (wp == TIMER_AUTO_UPDATE) {
+            KillTimer(hwnd_, TIMER_AUTO_UPDATE);
+            checkForUpdatesAsync(true);
         }
         return 0;
 
@@ -503,6 +523,62 @@ LRESULT MainWindow::wndProc(UINT msg, WPARAM wp, LPARAM lp) {
         InvalidateRect(hwnd_, nullptr, FALSE);
         return 0;
     }
+
+    case WM_APP_UPDATE_CHECKED: {
+        std::unique_ptr<UpdateCheckResult> res(reinterpret_cast<UpdateCheckResult*>(lp));
+        isCheckingUpdate_ = false;
+        if (res) {
+            if (res->ok) {
+                if (res->hasUpdate) {
+                    hasUpdate_ = true;
+                    updateInfo_ = res->info;
+                    if (!res->silent) {
+                        promptAndInstallUpdate();
+                    }
+                } else {
+                    hasUpdate_ = false;
+                    if (!res->silent) {
+                        showToast(L"当前已是最新版本 v" + utf8ToWide(kAppVersion));
+                    }
+                }
+            } else if (!res->silent) {
+                showToast(L"检查更新失败");
+                appendLog("[MHBOX] 检查更新失败: " + res->err);
+            }
+        }
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_APP_UPDATE_PROGRESS:
+        updateProgressPct_ = static_cast<int>(wp);
+        if (windowVisible_) InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+
+    case WM_APP_UPDATE_DOWNLOADED: {
+        std::unique_ptr<UpdateDownloadResult> res(reinterpret_cast<UpdateDownloadResult*>(lp));
+        isDownloadingUpdate_ = false;
+        if (res && res->ok && WinSys::getFileSizeBytes(res->filePath) > 1024 * 1024) {
+            appendLog("[MHBOX] 更新包下载完成，正在启动静默升级...");
+            std::wstring installer = res->filePath;
+            shutdown();
+            ShellExecuteW(
+                nullptr,
+                L"open",
+                installer.c_str(),
+                L"/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS",
+                nullptr,
+                SW_SHOWNORMAL
+            );
+            DestroyWindow(hwnd_);
+            return 0;
+        }
+        std::string err = res ? res->err : "下载文件校验失败";
+        appendLog("[MHBOX] 更新下载失败: " + err);
+        showToast(L"下载更新失败，请重试");
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    }
     }
     return DefWindowProcW(hwnd_, msg, wp, lp);
 }
@@ -571,6 +647,9 @@ void MainWindow::onCreate() {
     if (shouldAuto) {
         startConnectAsync();
     }
+
+    // 启动 2.5 秒后静默检查一次 GitHub 新版本
+    SetTimer(hwnd_, TIMER_AUTO_UPDATE, 2500, nullptr);
 }
 
 void MainWindow::onSize(int w, int h) {
@@ -1275,6 +1354,79 @@ void MainWindow::updateRuleSetsAsync() {
     }).detach();
 }
 
+void MainWindow::checkForUpdatesAsync(bool silent) {
+    if (isCheckingUpdate_ || isDownloadingUpdate_) return;
+    isCheckingUpdate_ = true;
+    if (!silent) InvalidateRect(hwnd_, nullptr, FALSE);
+
+    int proxyPort = isConnected_ ? state_.settings.mixedPort : 0;
+    HWND h = hwnd_;
+    std::thread([silent, proxyPort, h]() {
+        auto* res = new UpdateCheckResult();
+        res->silent = silent;
+        res->ok = NetTools::checkLatestWindowsRelease(
+            kAppVersion,
+            proxyPort,
+            res->info,
+            res->hasUpdate,
+            res->err
+        );
+        PostMessageW(h, WM_APP_UPDATE_CHECKED, 0, reinterpret_cast<LPARAM>(res));
+    }).detach();
+}
+
+void MainWindow::promptAndInstallUpdate() {
+    if (!hasUpdate_ || isDownloadingUpdate_) return;
+    std::wstring sizeStr = updateInfo_.assetSize > 0
+        ? (L"（" + NetTools::formatBytes(updateInfo_.assetSize) + L"）")
+        : L"";
+    std::wstring preview = utf8ToWide(updateInfo_.notes);
+    if (preview.size() > 320) {
+        preview = preview.substr(0, 320) + L"...";
+    }
+    std::wstring msg = L"发现新版本 v" + utf8ToWide(updateInfo_.version) + sizeStr +
+                       L"\n当前版本：v" + utf8ToWide(kAppVersion) +
+                       (preview.empty() ? L"" : (L"\n\n更新内容：\n" + preview)) +
+                       L"\n\n是否立即在软件内下载并自动升级？";
+    if (MessageBoxW(hwnd_, msg.c_str(), L"MHBOX 软件更新", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) {
+        startDownloadUpdate();
+    }
+}
+
+void MainWindow::startDownloadUpdate() {
+    if (isDownloadingUpdate_ || updateInfo_.downloadUrl.empty()) return;
+    isDownloadingUpdate_ = true;
+    updateProgressPct_ = 0;
+    appendLog("[MHBOX] 正在下载新版本 v" + updateInfo_.version + "...");
+    InvalidateRect(hwnd_, nullptr, FALSE);
+
+    wchar_t tmpDir[MAX_PATH]{};
+    DWORD n = GetTempPathW(MAX_PATH, tmpDir);
+    std::wstring baseDir = (n > 0) ? std::wstring(tmpDir, n) : WinSys::getDataDir() + L"\\";
+    std::wstring dest = baseDir + L"MHBOX-Update-v" + utf8ToWide(updateInfo_.version) + L".exe";
+    std::string url = updateInfo_.downloadUrl;
+    int proxyPort = isConnected_ ? state_.settings.mixedPort : 0;
+    HWND h = hwnd_;
+
+    std::thread([url, proxyPort, dest, h]() {
+        auto* res = new UpdateDownloadResult();
+        res->filePath = dest;
+        res->ok = NetTools::httpDownloadToFile(
+            url,
+            proxyPort,
+            dest,
+            [h](int64_t got, int64_t total) {
+                if (total > 0) {
+                    int pct = static_cast<int>(got * 100 / total);
+                    PostMessageW(h, WM_APP_UPDATE_PROGRESS, static_cast<WPARAM>(pct), 0);
+                }
+            },
+            res->err
+        );
+        PostMessageW(h, WM_APP_UPDATE_DOWNLOADED, 0, reinterpret_cast<LPARAM>(res));
+    }).detach();
+}
+
 void MainWindow::showAddRuleDialog() {
     RoutingRule r;
     if (UiDialogs::showAddRule(hwnd_, r)) {
@@ -1577,6 +1729,13 @@ void MainWindow::onLButtonDown(int x, int y) {
         InvalidateRect(hwnd_, nullptr, FALSE);
         restartIfConnected();
         break;
+    case ACT_CHECK_UPDATE:
+        if (hasUpdate_) promptAndInstallUpdate();
+        else checkForUpdatesAsync(false);
+        break;
+    case ACT_PROMPT_UPDATE:
+        promptAndInstallUpdate();
+        break;
     }
 }
 
@@ -1731,6 +1890,20 @@ int MainWindow::paintHomeTab(HDC hdc, int w, int yStart, const RECT& clip) {
     int cw = w - pad * 2;
     int r = dpiScale(kCardRadiusPx, dpi_);
     int y = yStart + dpiScale(4, dpi_);
+
+    // 0. 发现新版本更新提示条
+    if (hasUpdate_) {
+        int uh = dpiScale(38, dpi_);
+        RECT ur{pad, y, pad + cw, y + uh};
+        fillRoundRect(hdc, ur, dpiScale(10, dpi_), blendColor(colors_.card, colors_.primary, isDark_ ? 55 : 28), colors_.primary);
+        std::wstring uText = isDownloadingUpdate_
+            ? (L"正在下载更新 v" + utf8ToWide(updateInfo_.version) + L" (" + std::to_wstring(updateProgressPct_) + L"%)...")
+            : (L"↑ 发现新版本 v" + utf8ToWide(updateInfo_.version) + L" · 点击立即更新");
+        drawTextRect(hdc, uText, {pad + dpiScale(12, dpi_), y, pad + cw - dpiScale(12, dpi_), y + uh},
+                     colors_.primary, fonts_.bodyBold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (!isDownloadingUpdate_) addScrollHit(ur, clip, ACT_PROMPT_UPDATE);
+        y += uh + dpiScale(10, dpi_);
+    }
 
     // 1. 顶部控制卡片
     int connRowH = dpiScale(64, dpi_);
@@ -2178,14 +2351,22 @@ int MainWindow::paintSettingsTab(HDC hdc, int w, int yStart, const RECT& clip) {
     y += 2 * rowH + dpiScale(14, dpi_);
 
     section(L"内核信息");
-    cy = beginCard(4);
+    cy = beginCard(5);
     rowValue(cy, false, L"sing-box 版本", utf8ToWide(coreVersion_), 0);
     rowValue(cy + rowH, true, L"中国大陆规则集",
              ruleSetPaths_.isReady() ? L"已就绪" : L"缺失", 0,
              ruleSetPaths_.isReady() ? colors_.green : colors_.orange);
     rowSwitch(cy + rowH * 2, true, L"详细内核日志 (Info)", s.verboseLog, ACT_SET_VERBOSE_LOG);
-    rowValue(cy + rowH * 3, true, L"关于 MHBOX", L"纯 Win32 C++ 超轻量版 v1.0.0", 0);
-    y += 4 * rowH + dpiScale(18, dpi_);
+    std::wstring updStatus = isDownloadingUpdate_
+        ? (L"下载中 " + std::to_wstring(updateProgressPct_) + L"%")
+        : (isCheckingUpdate_ ? L"检查中..."
+        : (hasUpdate_ ? (L"新版本 v" + utf8ToWide(updateInfo_.version))
+                      : (L"当前 v" + utf8ToWide(kAppVersion))));
+    rowValue(cy + rowH * 3, true, L"检查更新", updStatus,
+             isDownloadingUpdate_ ? 0 : ACT_CHECK_UPDATE,
+             hasUpdate_ ? colors_.primary : CLR_INVALID);
+    rowValue(cy + rowH * 4, true, L"关于 MHBOX", L"纯 Win32 C++ 超轻量版 v" + utf8ToWide(kAppVersion), 0);
+    y += 5 * rowH + dpiScale(18, dpi_);
 
     return y - yStart + dpiScale(12, dpi_);
 }

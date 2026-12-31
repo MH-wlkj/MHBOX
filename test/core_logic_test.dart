@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:proxy_778/models/app_settings.dart';
 import 'package:proxy_778/models/proxy_node.dart';
 import 'package:proxy_778/models/routing_rule.dart';
+import 'package:proxy_778/services/app_updater.dart';
 import 'package:proxy_778/services/core_service.dart';
 import 'package:proxy_778/services/rule_set_service.dart';
 import 'package:proxy_778/services/singbox_config_builder.dart';
@@ -210,6 +211,14 @@ void main() {
         final json = const JsonEncoder.withIndent('  ').convert(cfg);
         await verifyWithCore(json, 'TUN-${stack.name}');
       }
+    });
+
+    test('AppUpdater 版本号比较正确', () {
+      expect(AppUpdater.isNewerVersion('v1.1.0', '1.0.0'), isTrue);
+      expect(AppUpdater.isNewerVersion('v1.10.0', '1.2.9'), isTrue);
+      expect(AppUpdater.isNewerVersion('v1.1.0', '1.1.0'), isFalse);
+      expect(AppUpdater.isNewerVersion('v1.0.9', '1.1.0'), isFalse);
+      expect(AppUpdater.isNewerVersion('v2.0.0-beta.1', '1.9.9'), isTrue);
     });
 
     test('findAvailablePort 在端口被占用时自动避让', () async {

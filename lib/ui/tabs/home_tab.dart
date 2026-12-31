@@ -692,6 +692,10 @@ class _HomeTabState extends State<HomeTab> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
         children: [
+          if (c.availableUpdate != null) ...[
+            _buildUpdateBanner(c, theme),
+            const SizedBox(height: 10),
+          ],
           _buildControlCard(c, theme, isDark),
           if (c.lastError != null && c.lastError!.isNotEmpty) ...[
             const SizedBox(height: 10),
@@ -793,6 +797,87 @@ class _HomeTabState extends State<HomeTab> {
             ],
         ],
       ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildUpdateBanner(AppController c, ThemeData theme) {
+    final info = c.availableUpdate!;
+    final pct = (c.updateProgress * 100).round();
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: c.isDownloadingUpdate
+          ? null
+          : () async {
+              final confirmed = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: Text('发现新版本 v${info.version}'),
+                  content: SingleChildScrollView(
+                    child: Text(
+                      info.notes.isNotEmpty
+                          ? info.notes
+                          : '包含最新功能优化与 Bug 修复，点击立即下载并覆盖升级。',
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('稍后'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('立即更新'),
+                    ),
+                  ],
+                ),
+              );
+              if (confirmed == true) {
+                final msg = await c.downloadAndInstallUpdate();
+                if (mounted) _showMessage(msg);
+              }
+            },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: const Color(0xFF007AFF).withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: const Color(0xFF007AFF).withValues(alpha: 0.35),
+            width: 0.8,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  CupertinoIcons.arrow_down_circle_fill,
+                  size: 16,
+                  color: Color(0xFF007AFF),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    c.isDownloadingUpdate
+                        ? '正在下载新版本 v${info.version} ($pct%)...'
+                        : '发现新版本 v${info.version} · 点击立即更新',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF007AFF),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (c.isDownloadingUpdate) ...[
+              const SizedBox(height: 6),
+              LinearProgressIndicator(value: c.updateProgress),
+            ],
+          ],
         ),
       ),
     );

@@ -31,6 +31,9 @@ constexpr UINT WM_APP_REAL_DELAY = WM_APP + 8;
 constexpr UINT WM_APP_SUB_DONE = WM_APP + 9;
 constexpr UINT WM_APP_RULES_DONE = WM_APP + 10;
 constexpr UINT WM_APP_CONNECT_DONE = WM_APP + 11;
+constexpr UINT WM_APP_UPDATE_CHECKED = WM_APP + 12;
+constexpr UINT WM_APP_UPDATE_PROGRESS = WM_APP + 13;
+constexpr UINT WM_APP_UPDATE_DOWNLOADED = WM_APP + 14;
 
 struct HitRegion {
     RECT rect{};
@@ -100,6 +103,9 @@ private:
     void deleteSubscription(const std::string& groupName);
     void openNodeDetail(const std::string& nodeId);
     void updateRuleSetsAsync();
+    void checkForUpdatesAsync(bool silent);
+    void promptAndInstallUpdate();
+    void startDownloadUpdate();
     void showAddRuleDialog();
     void showRoutingMenu(int x, int y);
     void showAddMenu(int x, int y);
@@ -142,6 +148,11 @@ private:
     bool isTestingAll_ = false;
     bool isTestingRealDelay_ = false;
     bool isUpdatingRules_ = false;
+    bool hasUpdate_ = false;
+    bool isCheckingUpdate_ = false;
+    bool isDownloadingUpdate_ = false;
+    int updateProgressPct_ = 0;
+    UpdateReleaseInfo updateInfo_;
     bool isAdmin_ = false;
     bool hasRealDelay_ = false;
     int realDelayMs_ = 0;

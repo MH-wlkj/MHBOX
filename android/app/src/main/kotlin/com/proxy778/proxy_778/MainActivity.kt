@@ -9,6 +9,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -92,6 +94,28 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getDataDir" -> result.success(filesDir.absolutePath)
+
+                    "getCacheDir" -> result.success(cacheDir.absolutePath)
+
+                    "getAppVersion" -> {
+                        val ver = try {
+                            @Suppress("DEPRECATION")
+                            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.1.0"
+                        } catch (_: Exception) {
+                            "1.1.0"
+                        }
+                        result.success(ver)
+                    }
+
+                    "installApk" -> {
+                        val apkPath = call.argument<String>("apkPath") ?: ""
+                        val status = installApk(apkPath)
+                        if (status == "OK" || status == "NEED_PERMISSION") {
+                            result.success(status)
+                        } else {
+                            result.error("INSTALL_ERROR", status, null)
+                        }
+                    }
 
                     "ensureRuleSets" -> worker.execute {
                         try {
@@ -372,6 +396,45 @@ class MainActivity : FlutterActivity() {
             startForegroundService(intent)
         } else {
             startService(intent)
+        }
+    }
+
+    private fun installApk(apkPath: String): String {
+        val apkFile = File(apkPath)
+        if (!apkFile.exists() || apkFile.length() < 1024L * 1024L) {
+            return "安装包文件不存在或已损坏"
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            return try {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(settingsIntent)
+                "NEED_PERMISSION"
+            } catch (e: Exception) {
+                "无法打开安装权限设置: ${e.message}"
+            }
+        }
+        return try {
+            val uri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            "OK"
+        } catch (e: Exception) {
+            "拉起系统安装器失败: ${e.message}"
         }
     }
 

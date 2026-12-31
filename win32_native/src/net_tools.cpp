@@ -4,8 +4,10 @@
 #include <ws2tcpip.h>
 #include <winhttp.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 #include "win_sys.h"
@@ -108,7 +110,15 @@ bool winHttpGetOnce(
         return false;
     }
 
-    if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
+    const wchar_t* extraHeaders =
+        (url.find("api.github.com") != std::string::npos)
+            ? L"Accept: application/vnd.github+json\r\n"
+            : WINHTTP_NO_ADDITIONAL_HEADERS;
+    DWORD headerLen = extraHeaders ? static_cast<DWORD>(-1) : 0;
+    if (WinHttpSendRequest(hReq, extraHeaders, headerLen, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(hReq, nullptr)) {
         DWORD statusCode = 0;
         DWORD statusSize = sizeof(statusCode);
@@ -158,9 +168,254 @@ bool recvExact(SOCKET s, void* buf, size_t len) {
     return true;
 }
 
+std::vector<int> parseVersionParts(const std::string& raw) {
+    std::string s = trimAscii(raw);
+    if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) {
+        s = s.substr(1);
+    }
+    size_t cut = s.find_first_of("-+");
+    if (cut != std::string::npos) s = s.substr(0, cut);
+    std::vector<int> parts;
+    size_t start = 0;
+    while (start < s.size()) {
+        size_t dot = s.find('.', start);
+        std::string seg = (dot == std::string::npos) ? s.substr(start) : s.substr(start, dot - start);
+        parts.push_back(std::atoi(seg.c_str()));
+        if (dot == std::string::npos) break;
+        start = dot + 1;
+    }
+    while (parts.size() < 3) parts.push_back(0);
+    return parts;
+}
+
+bool winHttpDownloadOnce(
+    const std::string& url,
+    int proxyPort,
+    const std::wstring& tmpPath,
+    const std::function<void(int64_t, int64_t)>& onProgress,
+    std::string& outErr
+) {
+    outErr.clear();
+    bool isHttps = false;
+    std::wstring host, path;
+    int port = 80;
+    if (!parseHttpUrl(url, isHttps, host, port, path)) {
+        outErr = "无效的下载地址";
+        return false;
+    }
+
+    HINTERNET hSession = nullptr;
+    if (proxyPort > 0) {
+        std::wstring proxy = L"127.0.0.1:" + std::to_wstring(proxyPort);
+        hSession = WinHttpOpen(L"MHBOX/1.1", WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy.c_str(), L"<local>", 0);
+    } else {
+        hSession = WinHttpOpen(L"MHBOX/1.1", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (!hSession) {
+        outErr = "初始化 WinHTTP 失败";
+        return false;
+    }
+    WinHttpSetTimeouts(hSession, 15000, 15000, 30000, 60000);
+
+    HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), static_cast<INTERNET_PORT>(port), 0);
+    if (!hConnect) {
+        outErr = "无法连接更新服务器";
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    DWORD flags = isHttps ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", path.c_str(), nullptr,
+                                        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hReq) {
+        outErr = "创建下载请求失败";
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
+    bool ok = false;
+    if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(hReq, nullptr)) {
+        DWORD statusCode = 0;
+        DWORD statusSize = sizeof(statusCode);
+        WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
+        if (statusCode >= 200 && statusCode < 300) {
+            int64_t totalBytes = 0;
+            wchar_t lenBuf[64]{};
+            DWORD lenSize = sizeof(lenBuf);
+            if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_CONTENT_LENGTH,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, lenBuf, &lenSize, WINHTTP_NO_HEADER_INDEX)) {
+                totalBytes = _wtoi64(lenBuf);
+            }
+
+            HANDLE hFile = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                                       CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hFile == INVALID_HANDLE_VALUE) {
+                outErr = "无法创建更新临时文件";
+            } else {
+                std::vector<char> buf(32 * 1024);
+                int64_t downloaded = 0;
+                int64_t lastReportBytes = 0;
+                int lastReportPct = -1;
+                bool writeOk = true;
+                DWORD avail = 0;
+                while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+                    DWORD toRead = avail > buf.size() ? static_cast<DWORD>(buf.size()) : avail;
+                    DWORD got = 0;
+                    if (!WinHttpReadData(hReq, buf.data(), toRead, &got)) {
+                        writeOk = false;
+                        outErr = "下载数据中断";
+                        break;
+                    }
+                    if (got == 0) break;
+                    DWORD wrote = 0;
+                    if (!WriteFile(hFile, buf.data(), got, &wrote, nullptr) || wrote != got) {
+                        writeOk = false;
+                        outErr = "写入更新文件失败";
+                        break;
+                    }
+                    downloaded += got;
+                    if (onProgress) {
+                        int pct = (totalBytes > 0) ? static_cast<int>(downloaded * 100 / totalBytes) : -1;
+                        if (pct != lastReportPct || downloaded - lastReportBytes >= 128 * 1024) {
+                            lastReportPct = pct;
+                            lastReportBytes = downloaded;
+                            onProgress(downloaded, totalBytes);
+                        }
+                    }
+                }
+                CloseHandle(hFile);
+                if (writeOk && downloaded > 0) {
+                    if (onProgress) onProgress(downloaded, totalBytes > 0 ? totalBytes : downloaded);
+                    ok = true;
+                } else {
+                    DeleteFileW(tmpPath.c_str());
+                    if (outErr.empty()) outErr = "下载文件为空";
+                }
+            }
+        } else {
+            outErr = "下载返回异常状态码 HTTP " + std::to_string(statusCode);
+        }
+    } else {
+        outErr = "连接更新服务器超时 (" + std::to_string(GetLastError()) + ")";
+    }
+
+    WinHttpCloseHandle(hReq);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+    return ok;
+}
+
 } // namespace
 
 namespace NetTools {
+
+bool isNewerVersion(const std::string& remoteTag, const std::string& currentVersion) {
+    auto r = parseVersionParts(remoteTag);
+    auto c = parseVersionParts(currentVersion);
+    size_t n = std::max(r.size(), c.size());
+    for (size_t i = 0; i < n; ++i) {
+        int rv = i < r.size() ? r[i] : 0;
+        int cv = i < c.size() ? c[i] : 0;
+        if (rv != cv) return rv > cv;
+    }
+    return false;
+}
+
+bool checkLatestWindowsRelease(
+    const std::string& currentVersion,
+    int proxyPort,
+    UpdateReleaseInfo& outInfo,
+    bool& outHasUpdate,
+    std::string& outErr
+) {
+    outHasUpdate = false;
+    outInfo = UpdateReleaseInfo{};
+    std::string body;
+    if (!httpGet(kGithubReleaseApi, proxyPort, 12000, body, outErr)) {
+        return false;
+    }
+    JsonValue j;
+    std::string parseErr;
+    if (!JsonValue::parse(body, j, &parseErr) || !j.isObject()) {
+        outErr = "解析更新信息失败";
+        return false;
+    }
+
+    std::string tag = j.at("tag_name").asString();
+    if (tag.empty()) {
+        outErr = "未获取到最新版本号";
+        return false;
+    }
+    std::string ver = tag;
+    if (!ver.empty() && (ver[0] == 'v' || ver[0] == 'V')) ver = ver.substr(1);
+
+    std::string bestUrl;
+    int64_t bestSize = 0;
+    std::string fallbackUrl;
+    int64_t fallbackSize = 0;
+
+    if (j.at("assets").isArray()) {
+        for (const auto& a : j.at("assets").asArray()) {
+            if (!a.isObject()) continue;
+            std::string name = toLowerAscii(a.at("name").asString());
+            std::string url = a.at("browser_download_url").asString();
+            int64_t sz = a.at("size").asInt64(0);
+            if (url.empty() || name.size() < 4) continue;
+            if (name.compare(name.size() - 4, 4, ".exe") == 0) {
+                if (name.find("setup") != std::string::npos) {
+                    bestUrl = url;
+                    bestSize = sz;
+                    break;
+                }
+                if (fallbackUrl.empty()) {
+                    fallbackUrl = url;
+                    fallbackSize = sz;
+                }
+            }
+        }
+    }
+    if (bestUrl.empty()) {
+        bestUrl = fallbackUrl;
+        bestSize = fallbackSize;
+    }
+
+    outInfo.tagName = tag;
+    outInfo.version = ver;
+    outInfo.notes = j.at("body").asString();
+    outInfo.downloadUrl = bestUrl;
+    outInfo.assetSize = bestSize;
+    outHasUpdate = isNewerVersion(tag, currentVersion) && !bestUrl.empty();
+    return true;
+}
+
+bool httpDownloadToFile(
+    const std::string& url,
+    int proxyPort,
+    const std::wstring& destPath,
+    std::function<void(int64_t downloaded, int64_t total)> onProgress,
+    std::string& outErr
+) {
+    std::wstring tmpPath = destPath + L".tmp";
+    bool ok = false;
+    if (proxyPort > 0) {
+        ok = winHttpDownloadOnce(url, proxyPort, tmpPath, onProgress, outErr);
+    }
+    if (!ok) {
+        ok = winHttpDownloadOnce(url, 0, tmpPath, onProgress, outErr);
+    }
+    if (!ok) return false;
+    if (!MoveFileExW(tmpPath.c_str(), destPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(tmpPath.c_str());
+        outErr = "保存安装包失败";
+        return false;
+    }
+    return true;
+}
 
 int tcpPing(const std::string& host, int port, int timeoutMs) {
     if (host.empty() || port <= 0 || port > 65535) return -1;

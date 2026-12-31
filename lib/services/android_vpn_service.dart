@@ -112,6 +112,29 @@ class AndroidSingBoxService implements CoreService {
     return _channel.invokeMethod<String>('scanQrFromGallery');
   }
 
+  /// 获取 Android 安装包当前版本号 (`versionName`)。
+  static Future<String> getAppVersion() async {
+    if (!Platform.isAndroid) return '1.1.0';
+    return (await _channel.invokeMethod<String>('getAppVersion')) ?? '1.1.0';
+  }
+
+  /// 获取 Android 应用私有缓存目录 (`cacheDir`)。
+  static Future<String> getCacheDir() async {
+    if (!Platform.isAndroid) return Directory.systemTemp.path;
+    final path = await _channel.invokeMethod<String>('getCacheDir');
+    return (path != null && path.isNotEmpty) ? path : Directory.systemTemp.path;
+  }
+
+  /// 调起 Android 系统安装器安装 APK；返回 `'OK'` 或 `'NEED_PERMISSION'`。
+  static Future<String> installApk(String apkPath) async {
+    if (!Platform.isAndroid) return 'UNSUPPORTED';
+    final res = await _channel.invokeMethod<String>(
+      'installApk',
+      {'apkPath': apkPath},
+    );
+    return res ?? 'ERROR';
+  }
+
   void _emit(String line) {
     if (!_logController.isClosed) {
       _logController.add(line);

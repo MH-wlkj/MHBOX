@@ -9,11 +9,13 @@
 
 前往 [**GitHub Releases（最新版本）**](https://github.com/MH-wlkj/MHBOX/releases/latest) 直接下载：
 
-- **Windows 10/11 (x64)**：`MHBOX-Setup-1.0.0-x64.exe`
+- **Windows 10/11 (x64)**：`MHBOX-Setup-1.1.0-x64.exe`
   - 一键向导安装，自动部署 `MHBOX.exe`、`sing-box.exe`、`wintun.dll` 及中国大陆规则集（`.srs`），并在桌面自动创建 **MHBOX** 快捷方式。
   - 默认安装至当前用户目录，无需管理员权限即可读写配置；如需开启 **虚拟网卡 (TUN)** 模式，可在软件内一键 UAC 提权重启。
 - **Android (arm64-v8a, Android 10+)**：`MHBOX-android-arm64.apk`
   - 直接安装 APK 即可使用，支持扫码/相册识别/剪贴板导入节点与订阅。
+
+> **应用内自动更新（v1.1.0+）**：安装 `v1.1.0` 后，双端启动时会自动静默检查 GitHub Releases 最新版本；有新版本时在首页或「设置 → 检查更新」点击即可**应用内一键下载并原地升级**，无需再手动去网页下载安装包。
 
 ## 核心特性
 
@@ -36,7 +38,7 @@ cmake -S win32_native -B win32_native/build -G "Visual Studio 17 2022" -A x64
 cmake --build win32_native/build --config Release --parallel
 ```
 
-使用 Inno Setup 6 编译 [`win32_native/installer/MHBOX.iss`](win32_native/installer/MHBOX.iss) 即可生成 `dist/MHBOX-Setup-1.0.0-x64.exe`。
+使用 Inno Setup 6 编译 [`win32_native/installer/MHBOX.iss`](win32_native/installer/MHBOX.iss) 即可生成 `dist/MHBOX-Setup-1.1.0-x64.exe`。
 
 ### 2. Android 客户端
 

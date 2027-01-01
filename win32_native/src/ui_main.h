@@ -114,12 +114,13 @@ private:
     void promptAndInstallUpdate();
     void startDownloadUpdate();
     void showAddRuleDialog();
-    void showRoutingMenu(int x, int y);
-    void showAddMenu(int x, int y);
-    void showTunStackMenu(int x, int y);
-    void showThemeMenu(int x, int y);
+    void showRoutingMenu(const RECT& anchorClientRect);
+    void showAddMenu(const RECT& anchorClientRect);
+    void showTunStackMenu(const RECT& anchorClientRect);
+    void showThemeMenu(const RECT& anchorClientRect);
     void showConfigJsonPreview();
 
+    void calcContentBounds(int totalW, int maxDipW, int& outLeft, int& outWidth) const;
     void openSearch();
     void closeSearch();
     void updateSearchLayout();
@@ -137,8 +138,9 @@ private:
     HWND hwnd_ = nullptr;
     HWND searchEdit_ = nullptr;
     UINT dpi_ = 96;
-    int clientW_ = 420;
-    int clientH_ = 720;
+    int clientW_ = 480;
+    int clientH_ = 760;
+    bool windowSizeDirty_ = false;
     int currentTab_ = 0; // 0:首页 1:配置 2:数据 3:设置
     int scrollY_[4] = {0, 0, 0, 0};
     int maxScroll_[4] = {0, 0, 0, 0};

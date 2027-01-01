@@ -252,6 +252,20 @@ int main() {
         verifyWithSingBox(chainCfg.dump(2), "Check Chain 2-hop");
     }
 
+    // 验证窗口尺寸持久化字段与旧版 JSON 兼容性
+    {
+        AppSettings defS;
+        check(defS.windowWidth == 0 && defS.windowHeight == 0, "Default window size is 0");
+        defS.windowWidth = 520;
+        defS.windowHeight = 780;
+        AppSettings roundTrip = AppSettings::fromJson(defS.toJson());
+        check(roundTrip.windowWidth == 520 && roundTrip.windowHeight == 780, "Window size round-trip");
+        JsonValue legacyJson;
+        JsonValue::parse("{\"mixedPort\":17780}", legacyJson);
+        AppSettings legacy = AppSettings::fromJson(legacyJson);
+        check(legacy.windowWidth == 0 && legacy.windowHeight == 0, "Legacy JSON defaults window size to 0");
+    }
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
 }

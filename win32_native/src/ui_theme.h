@@ -102,6 +102,7 @@ enum class VecIcon {
     Sort,
     ChevronRight,
     ChevronDown,
+    Check,
     Globe,
     Home,
     Doc,
@@ -349,6 +350,11 @@ inline void drawVectorIcon(HDC hdc, const RECT& r, VecIcon icon, COLORREF color,
     case VecIcon::ChevronDown: {
         g.DrawLine(&pen, px(6.5f), py(9.2f), px(12), py(14.8f));
         g.DrawLine(&pen, px(12), py(14.8f), px(17.5f), py(9.2f));
+        break;
+    }
+    case VecIcon::Check: {
+        g.DrawLine(&pen, px(5.2f), py(12.4f), px(10.0f), py(17.2f));
+        g.DrawLine(&pen, px(10.0f), py(17.2f), px(19.0f), py(7.6f));
         break;
     }
     case VecIcon::Globe: {

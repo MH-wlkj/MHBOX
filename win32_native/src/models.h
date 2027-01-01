@@ -490,6 +490,9 @@ struct AppSettings {
     TunStack tunStack = TunStack::Mixed;
     bool tunStrictRoute = true;
     int tunMtu = 9000;
+    // 记住用户上次调整的 96-DPI 逻辑客户区宽高（0 表示使用屏幕自适应默认值）
+    int windowWidth = 0;
+    int windowHeight = 0;
 
     JsonValue toJson() const {
         JsonValue j = JsonValue::makeObject();
@@ -509,6 +512,8 @@ struct AppSettings {
         j["tunStack"] = tunStackToName(tunStack);
         j["tunStrictRoute"] = tunStrictRoute;
         j["tunMtu"] = tunMtu;
+        j["windowWidth"] = windowWidth;
+        j["windowHeight"] = windowHeight;
         return j;
     }
 
@@ -533,6 +538,8 @@ struct AppSettings {
         s.tunStack = tunStackFromName(j.at("tunStack").asString("mixed"));
         s.tunStrictRoute = j.has("tunStrictRoute") ? j.at("tunStrictRoute").asBool(true) : true;
         s.tunMtu = j.at("tunMtu").asInt(9000);
+        s.windowWidth = j.at("windowWidth").asInt(0);
+        s.windowHeight = j.at("windowHeight").asInt(0);
         return s;
     }
 };

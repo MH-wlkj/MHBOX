@@ -200,20 +200,39 @@ bool MainWindow::create(HINSTANCE hInst) {
         return false;
     }
 
-    // 居中创建默认 420x720 客户区窗口（按系统 DPI 自适应）
+    // 结合屏幕真实工作区（排除任务栏）与已记忆尺寸，智能计算桌面窗口大小并居中
     UINT sysDpi = GetDpiForSystem();
     if (sysDpi == 0) sysDpi = 96;
     dpi_ = sysDpi;
 
-    int cw = dpiScale(420, dpi_);
-    int ch = dpiScale(720, dpi_);
+    AppState preload = loadStateFromFile(WinSys::getDataDir() + L"\\state.json");
+    int logicalW = 480;
+    int logicalH = 760;
+    if (preload.settings.windowWidth >= 380 && preload.settings.windowWidth <= 1280) {
+        logicalW = preload.settings.windowWidth;
+    }
+    if (preload.settings.windowHeight >= 520 && preload.settings.windowHeight <= 1100) {
+        logicalH = preload.settings.windowHeight;
+    }
+
+    RECT work{};
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+        work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    }
+    int workW = work.right - work.left;
+    int workH = work.bottom - work.top;
+
+    int cw = dpiScale(logicalW, dpi_);
+    int ch = dpiScale(logicalH, dpi_);
     RECT rc{0, 0, cw, ch};
     DWORD style = WS_OVERLAPPEDWINDOW;
     AdjustWindowRectExForDpi(&rc, style, FALSE, 0, dpi_);
     int ww = rc.right - rc.left;
     int wh = rc.bottom - rc.top;
-    int x = (GetSystemMetrics(SM_CXSCREEN) - ww) / 2;
-    int y = (GetSystemMetrics(SM_CYSCREEN) - wh) / 2;
+    ww = std::min(ww, std::max(dpiScale(380, dpi_), workW - dpiScale(32, dpi_)));
+    wh = std::min(wh, std::max(dpiScale(520, dpi_), workH - dpiScale(40, dpi_)));
+    int x = work.left + (workW - ww) / 2;
+    int y = work.top + (workH - wh) / 2;
 
     hwnd_ = CreateWindowExW(
         0, kMainWindowClass, L"MHBOX", style,
@@ -235,6 +254,10 @@ bool MainWindow::create(HINSTANCE hInst) {
 void MainWindow::shutdown() {
     if (shuttingDown_) return;
     shuttingDown_ = true;
+    if (windowSizeDirty_) {
+        persistState();
+        windowSizeDirty_ = false;
+    }
     trafficMon_.stop();
     core_.stop({state_.settings.mixedPort});
     removeTray();
@@ -262,8 +285,16 @@ LRESULT MainWindow::wndProc(UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_GETMINMAXINFO: {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-        mmi->ptMinTrackSize.x = dpiScale(360, dpi_);
-        mmi->ptMinTrackSize.y = dpiScale(580, dpi_);
+        RECT work{};
+        int maxW = 0, maxH = 0;
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+            maxW = work.right - work.left;
+            maxH = work.bottom - work.top;
+        }
+        int minX = dpiScale(380, dpi_);
+        int minY = dpiScale(520, dpi_);
+        mmi->ptMinTrackSize.x = (maxW > 0) ? std::min(minX, maxW) : minX;
+        mmi->ptMinTrackSize.y = (maxH > 0) ? std::min(minY, maxH) : minY;
         return 0;
     }
 
@@ -674,6 +705,16 @@ void MainWindow::onCreate() {
 void MainWindow::onSize(int w, int h) {
     clientW_ = w;
     clientH_ = h;
+    if (hwnd_ && w > 0 && h > 0 && !IsIconic(hwnd_) && !IsZoomed(hwnd_) && dpi_ > 0) {
+        int lw = MulDiv(w, 96, static_cast<int>(dpi_));
+        int lh = MulDiv(h, 96, static_cast<int>(dpi_));
+        if (lw >= 380 && lh >= 520 &&
+            (lw != state_.settings.windowWidth || lh != state_.settings.windowHeight)) {
+            state_.settings.windowWidth = lw;
+            state_.settings.windowHeight = lh;
+            windowSizeDirty_ = true;
+        }
+    }
     updateSearchLayout();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -683,6 +724,7 @@ void MainWindow::refreshTheme() {
     isDark_ = (mode == AppThemeMode::Dark) ||
               (mode == AppThemeMode::System && WinSys::isSystemDarkTheme());
     colors_ = isDark_ ? UiColors::dark() : UiColors::light();
+    UiDialogs::setDarkMode(isDark_);
     if (hwnd_) WinSys::applyTitleBarTheme(hwnd_, isDark_);
 }
 
@@ -981,11 +1023,21 @@ void MainWindow::closeSearch() {
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void MainWindow::calcContentBounds(int totalW, int maxDipW, int& outLeft, int& outWidth) const {
+    int pad = dpiScale(kPadPx, dpi_);
+    int avail = std::max(dpiScale(260, dpi_), totalW - pad * 2);
+    int maxW = dpiScale(maxDipW, dpi_);
+    outWidth = std::min(avail, maxW);
+    outLeft = (totalW - outWidth) / 2;
+}
+
 void MainWindow::updateSearchLayout() {
     if (!searchEdit_ || !searchOpen_) return;
     int topH = dpiScale(kTopBarPx, dpi_);
-    int x = dpiScale(20, dpi_);
-    int w = std::max(100, clientW_ - dpiScale(80, dpi_));
+    int left = 0, cw = 0;
+    calcContentBounds(clientW_, 640, left, cw);
+    int x = left + dpiScale(10, dpi_);
+    int w = std::max(100, cw - dpiScale(52, dpi_));
     int eh = dpiScale(26, dpi_);
     int y = (topH - eh) / 2;
     SetWindowPos(searchEdit_, nullptr, x, y, w, eh, SWP_NOZORDER);
@@ -1417,46 +1469,68 @@ void MainWindow::openNodeDetail(const std::string& nodeId) {
     if (it == state_.nodes.end()) return;
 
     // 收集不会形成环路的可选前置代理节点
-    std::vector<std::pair<std::string, std::wstring>> candidates;
+    std::vector<UiDialogs::DetourCandidate> candidates;
     for (const auto& cand : state_.nodes) {
         if (cand.id == nodeId) continue;
         if (!wouldCreateDetourCycle(nodeId, cand.id)) {
-            candidates.emplace_back(
-                cand.id,
-                L"[" + protocolShortLabel(cand.protocol) + L"] " + utf8ToWide(cand.name)
-            );
+            UiDialogs::DetourCandidate dc;
+            dc.id = cand.id;
+            dc.name = utf8ToWide(cand.name);
+            dc.serverPort = utf8ToWide(cand.server + ":" + std::to_string(cand.port));
+            dc.protocol = cand.protocol;
+            candidates.push_back(std::move(dc));
         }
     }
 
+    std::wstring nodeSelfName = utf8ToWide(it->name);
+    auto formatPreview = [&](const std::string& detourId) -> std::wstring {
+        if (detourId.empty()) {
+            return L"本机 → " + nodeSelfName + L"（直连出站）";
+        }
+        std::vector<std::wstring> chain;
+        std::set<std::string> visited{nodeId};
+        std::string cur = detourId;
+        int depth = 0;
+        while (!cur.empty() && depth < 3 && visited.insert(cur).second) {
+            const ProxyNode* n = findNodeById(cur);
+            if (!n) break;
+            chain.push_back(utf8ToWide(n->name));
+            cur = n->detourNodeId;
+            ++depth;
+        }
+        std::wstring out = L"本机";
+        for (auto rit = chain.rbegin(); rit != chain.rend(); ++rit) {
+            out += L" → " + *rit;
+        }
+        out += L" → " + nodeSelfName;
+        return out;
+    };
+
+    std::string nextName = it->name;
     std::string nextDetour = it->detourNodeId;
-    auto act = UiDialogs::showNodeDetail(hwnd_, *it, candidates, nextDetour);
-    if (act == UiDialogs::NodeDetailAction::SaveDetour) {
+    auto act = UiDialogs::showNodeDetail(hwnd_, *it, candidates, formatPreview, nextName, nextDetour);
+    if (act == UiDialogs::NodeDetailAction::Save) {
+        bool changed = false;
+        bool detourChanged = false;
+        std::string trimmedName = trimAscii(nextName);
+        if (!trimmedName.empty() && trimmedName != it->name) {
+            it->name = trimmedName;
+            changed = true;
+        }
         if (nextDetour != it->detourNodeId && !wouldCreateDetourCycle(nodeId, nextDetour)) {
             it->detourNodeId = nextDetour;
+            changed = true;
+            detourChanged = true;
+        }
+        if (changed) {
             persistState();
             updateTrayTooltip();
-            showToast(nextDetour.empty() ? L"已取消链式前置代理" : L"已保存链式代理链路");
+            showToast(detourChanged
+                ? (nextDetour.empty() ? L"已保存并取消链式前置代理" : L"已保存节点与链式代理")
+                : L"已保存节点备注");
             InvalidateRect(hwnd_, nullptr, FALSE);
-            if (isConnected_ && isNodeInSelectedChain(nodeId)) {
+            if (detourChanged && isConnected_ && isNodeInSelectedChain(nodeId)) {
                 startConnectAsync();
-            }
-        }
-    } else if (act == UiDialogs::NodeDetailAction::CopyUri) {
-        if (!it->rawUri.empty()) {
-            WinSys::copyTextToClipboard(hwnd_, utf8ToWide(it->rawUri));
-            showToast(L"已复制节点链接");
-        } else {
-            showToast(L"该节点为手动创建，无原始链接");
-        }
-    } else if (act == UiDialogs::NodeDetailAction::Rename) {
-        std::wstring nextName;
-        if (UiDialogs::showSingleInput(hwnd_, L"重命名节点", L"节点名称：", utf8ToWide(it->name), nextName)) {
-            std::string trimmed = trimAscii(wideToUtf8(nextName));
-            if (!trimmed.empty()) {
-                it->name = trimmed;
-                persistState();
-                updateTrayTooltip();
-                InvalidateRect(hwnd_, nullptr, FALSE);
             }
         }
     } else if (act == UiDialogs::NodeDetailAction::Delete) {
@@ -1582,51 +1656,71 @@ void MainWindow::showConfigJsonPreview() {
     UiDialogs::showTextPreview(hwnd_, L"sing-box 配置预览", utf8ToWide(buildCurrentConfigJson()));
 }
 
-void MainWindow::showRoutingMenu(int x, int y) {
-    HMENU menu = CreatePopupMenu();
+void MainWindow::showRoutingMenu(const RECT& anchorClientRect) {
+    RECT screen = anchorClientRect;
+    MapWindowPoints(hwnd_, nullptr, reinterpret_cast<LPPOINT>(&screen), 2);
     auto m = state_.settings.routingMode;
-    AppendMenuW(menu, MF_STRING | (m == GlobalRoutingMode::Config ? MF_CHECKED : 0), M_ROUTE_CONFIG, L"配置（规则与国内分流）");
-    AppendMenuW(menu, MF_STRING | (m == GlobalRoutingMode::Proxy ? MF_CHECKED : 0), M_ROUTE_PROXY, L"代理（全部走节点）");
-    AppendMenuW(menu, MF_STRING | (m == GlobalRoutingMode::Direct ? MF_CHECKED : 0), M_ROUTE_DIRECT, L"直连（不经节点）");
-    POINT pt{x, y};
-    ClientToScreen(hwnd_, &pt);
-    TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
-    DestroyMenu(menu);
+    std::vector<UiDialogs::PopupSelectItem> items = {
+        {L"配置", L"根据规则与国内分流自动判断", L"", RGB(0, 122, 255), VecIcon::Route, true, colors_.primary, m == GlobalRoutingMode::Config},
+        {L"代理", L"全部流量走选中节点（含国内）", L"", RGB(0, 122, 255), VecIcon::Globe, true, colors_.purple, m == GlobalRoutingMode::Proxy},
+        {L"直连", L"全部流量本地直连，不经节点", L"", RGB(0, 122, 255), VecIcon::Shield, true, colors_.green, m == GlobalRoutingMode::Direct},
+    };
+    int picked = UiDialogs::showPopupSelect(hwnd_, screen, 310, L"全局路由模式", items, true);
+    if (picked == 0) setRoutingMode(GlobalRoutingMode::Config);
+    else if (picked == 1) setRoutingMode(GlobalRoutingMode::Proxy);
+    else if (picked == 2) setRoutingMode(GlobalRoutingMode::Direct);
 }
 
-void MainWindow::showAddMenu(int x, int y) {
-    HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, M_ADD_URI, L"粘贴节点链接");
-    AppendMenuW(menu, MF_STRING, M_ADD_SUB, L"添加订阅链接");
-    AppendMenuW(menu, MF_STRING, M_ADD_MANUAL, L"手动创建节点");
-    POINT pt{x, y};
-    ClientToScreen(hwnd_, &pt);
-    TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
-    DestroyMenu(menu);
+void MainWindow::showAddMenu(const RECT& anchorClientRect) {
+    RECT screen = anchorClientRect;
+    MapWindowPoints(hwnd_, nullptr, reinterpret_cast<LPPOINT>(&screen), 2);
+    std::vector<UiDialogs::PopupSelectItem> items = {
+        {L"粘贴节点链接", L"支持 VLESS / VMess / Trojan / SS / Hy2", L"", colors_.primary, VecIcon::Clipboard, true, colors_.primary, false},
+        {L"添加订阅链接", L"自动拉取并按分组管理节点", L"", colors_.green, VecIcon::CloudDown, true, colors_.green, false},
+        {L"手动创建节点", L"自定义填写服务器与加密参数", L"", colors_.purple, VecIcon::PlusCircle, true, colors_.purple, false},
+    };
+    int picked = UiDialogs::showPopupSelect(hwnd_, screen, 256, L"添加节点或订阅", items, true);
+    if (picked == 0) showAddUriDialog();
+    else if (picked == 1) showAddSubDialog();
+    else if (picked == 2) showManualNodeDialog();
 }
 
-void MainWindow::showTunStackMenu(int x, int y) {
-    HMENU menu = CreatePopupMenu();
+void MainWindow::showTunStackMenu(const RECT& anchorClientRect) {
+    RECT screen = anchorClientRect;
+    MapWindowPoints(hwnd_, nullptr, reinterpret_cast<LPPOINT>(&screen), 2);
     auto s = state_.settings.tunStack;
-    AppendMenuW(menu, MF_STRING | (s == TunStack::Mixed ? MF_CHECKED : 0), M_STACK_MIXED, L"混合 (Mixed)");
-    AppendMenuW(menu, MF_STRING | (s == TunStack::System ? MF_CHECKED : 0), M_STACK_SYSTEM, L"系统 (System)");
-    AppendMenuW(menu, MF_STRING | (s == TunStack::Gvisor ? MF_CHECKED : 0), M_STACK_GVISOR, L"gVisor");
-    POINT pt{x, y};
-    ClientToScreen(hwnd_, &pt);
-    TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
-    DestroyMenu(menu);
+    std::vector<UiDialogs::PopupSelectItem> items = {
+        {L"混合 (Mixed)", L"推荐，兼顾性能与兼容性", L"", colors_.purple, VecIcon::Route, false, colors_.purple, s == TunStack::Mixed},
+        {L"系统 (System)", L"使用操作系统原生协议栈，吞吐高", L"", colors_.primary, VecIcon::Route, false, colors_.primary, s == TunStack::System},
+        {L"gVisor", L"用户态隔离协议栈，兼容性最稳", L"", colors_.green, VecIcon::Route, false, colors_.green, s == TunStack::Gvisor},
+    };
+    int picked = UiDialogs::showPopupSelect(hwnd_, screen, 260, L"TUN 协议栈", items, true);
+    if (picked == 0) state_.settings.tunStack = TunStack::Mixed;
+    else if (picked == 1) state_.settings.tunStack = TunStack::System;
+    else if (picked == 2) state_.settings.tunStack = TunStack::Gvisor;
+    else return;
+    persistState();
+    restartIfConnected();
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-void MainWindow::showThemeMenu(int x, int y) {
-    HMENU menu = CreatePopupMenu();
+void MainWindow::showThemeMenu(const RECT& anchorClientRect) {
+    RECT screen = anchorClientRect;
+    MapWindowPoints(hwnd_, nullptr, reinterpret_cast<LPPOINT>(&screen), 2);
     auto t = state_.settings.themeMode;
-    AppendMenuW(menu, MF_STRING | (t == AppThemeMode::System ? MF_CHECKED : 0), M_THEME_SYS, L"跟随系统");
-    AppendMenuW(menu, MF_STRING | (t == AppThemeMode::Light ? MF_CHECKED : 0), M_THEME_LIGHT, L"浅色");
-    AppendMenuW(menu, MF_STRING | (t == AppThemeMode::Dark ? MF_CHECKED : 0), M_THEME_DARK, L"深色");
-    POINT pt{x, y};
-    ClientToScreen(hwnd_, &pt);
-    TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
-    DestroyMenu(menu);
+    std::vector<UiDialogs::PopupSelectItem> items = {
+        {L"跟随系统", L"自动匹配 Windows 深浅色设置", L"", colors_.primary, VecIcon::Palette, true, colors_.purple, t == AppThemeMode::System},
+        {L"浅色", L"Shadowrocket 经典蓝白风格", L"", colors_.primary, VecIcon::Globe, true, colors_.primary, t == AppThemeMode::Light},
+        {L"深色", L"夜间护眼纯黑卡片风格", L"", colors_.primary, VecIcon::Laptop, true, RGB(60, 66, 78), t == AppThemeMode::Dark},
+    };
+    int picked = UiDialogs::showPopupSelect(hwnd_, screen, 250, L"外观主题", items, true);
+    if (picked == 0) state_.settings.themeMode = AppThemeMode::System;
+    else if (picked == 1) state_.settings.themeMode = AppThemeMode::Light;
+    else if (picked == 2) state_.settings.themeMode = AppThemeMode::Dark;
+    else return;
+    persistState();
+    refreshTheme();
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void MainWindow::addHit(const RECT& r, int action, const std::string& payload) {
@@ -1694,7 +1788,7 @@ void MainWindow::onLButtonDown(int x, int y) {
     case ACT_TOP_SEARCH: openSearch(); break;
     case ACT_TOP_SEARCH_CLOSE: closeSearch(); break;
     case ACT_TOP_CLIPBOARD: importClipboard(); break;
-    case ACT_TOP_ADD: showAddMenu(hit.rect.right, hit.rect.bottom); break;
+    case ACT_TOP_ADD: showAddMenu(hit.rect); break;
     case ACT_TOP_JSON: showConfigJsonPreview(); break;
     case ACT_TOP_RESET_RULES:
         state_.rules = RoutingRule::defaultPreset();
@@ -1720,7 +1814,7 @@ void MainWindow::onLButtonDown(int x, int y) {
         break;
 
     case ACT_TOGGLE_CONNECT: toggleConnection(); break;
-    case ACT_PICK_ROUTING: showRoutingMenu(hit.rect.left, hit.rect.bottom); break;
+    case ACT_PICK_ROUTING: showRoutingMenu(hit.rect); break;
     case ACT_TOGGLE_TUN: setTunMode(!state_.settings.tunMode); break;
     case ACT_TEST_ALL: testAllNodesAsync(); break;
     case ACT_SORT_LATENCY: sortNodesByLatency(); break;
@@ -1815,7 +1909,7 @@ void MainWindow::onLButtonDown(int x, int y) {
         InvalidateRect(hwnd_, nullptr, FALSE);
         restartIfConnected();
         break;
-    case ACT_SET_TUN_STACK: showTunStackMenu(hit.rect.right, hit.rect.bottom); break;
+    case ACT_SET_TUN_STACK: showTunStackMenu(hit.rect); break;
     case ACT_SET_TUN_STRICT:
         state_.settings.tunStrictRoute = !state_.settings.tunStrictRoute;
         persistState();
@@ -1863,7 +1957,7 @@ void MainWindow::onLButtonDown(int x, int y) {
         }
         break;
     }
-    case ACT_SET_THEME: showThemeMenu(hit.rect.right, hit.rect.bottom); break;
+    case ACT_SET_THEME: showThemeMenu(hit.rect); break;
     case ACT_SET_VERBOSE_LOG:
         state_.settings.verboseLog = !state_.settings.verboseLog;
         persistState();
@@ -1961,6 +2055,9 @@ void MainWindow::paintTopBar(HDC hdc, int w, int topH) {
     DeleteObject(br);
     drawHLine(hdc, 0, w, topH - 1, colors_.divider);
 
+    int left = 0, cw = 0;
+    calcContentBounds(w, currentTab_ == 2 ? 880 : 640, left, cw);
+
     auto drawVecBtn = [&](int rightX, VecIcon icon, COLORREF color, int action) -> int {
         int bw = dpiScale(32, dpi_);
         int bh = dpiScale(32, dpi_);
@@ -1971,17 +2068,17 @@ void MainWindow::paintTopBar(HDC hdc, int w, int topH) {
         return r.left - dpiScale(4, dpi_);
     };
 
-    int rx = w - dpiScale(10, dpi_);
+    int rx = left + cw;
     if (currentTab_ == 0) {
         if (searchOpen_) {
-            RECT box{dpiScale(12, dpi_), dpiScale(9, dpi_), w - dpiScale(52, dpi_), topH - dpiScale(9, dpi_)};
+            RECT box{left, dpiScale(9, dpi_), left + cw - dpiScale(40, dpi_), topH - dpiScale(9, dpi_)};
             fillRoundRect(hdc, box, dpiScale(10, dpi_), colors_.cardSub, colors_.divider);
             rx = drawVecBtn(rx, VecIcon::Close, colors_.primary, ACT_TOP_SEARCH_CLOSE);
         } else {
             int logoSz = dpiScale(26, dpi_);
-            RECT logo{dpiScale(14, dpi_), (topH - logoSz) / 2, dpiScale(14, dpi_) + logoSz, (topH + logoSz) / 2};
+            RECT logo{left + dpiScale(2, dpi_), (topH - logoSz) / 2, left + dpiScale(2, dpi_) + logoSz, (topH + logoSz) / 2};
             drawIconBadge(hdc, logo, colors_.primary, VecIcon::Rocket);
-            drawTextRect(hdc, L"MHBOX", {logo.right + dpiScale(8, dpi_), 0, w / 2, topH}, colors_.text, fonts_.title);
+            drawTextRect(hdc, L"MHBOX", {logo.right + dpiScale(8, dpi_), 0, left + cw / 2, topH}, colors_.text, fonts_.title);
             rx = drawVecBtn(rx, VecIcon::PlusCircle, colors_.primary, ACT_TOP_ADD);
             rx = drawVecBtn(rx, VecIcon::Clipboard, colors_.primary, ACT_TOP_CLIPBOARD);
             if (!state_.nodes.empty()) {
@@ -1989,16 +2086,16 @@ void MainWindow::paintTopBar(HDC hdc, int w, int topH) {
             }
         }
     } else if (currentTab_ == 1) {
-        drawTextRect(hdc, L"配置", {dpiScale(16, dpi_), 0, w / 2, topH}, colors_.text, fonts_.title);
+        drawTextRect(hdc, L"配置", {left + dpiScale(2, dpi_), 0, left + cw / 2, topH}, colors_.text, fonts_.title);
         rx = drawVecBtn(rx, VecIcon::PlusCircle, colors_.primary, ACT_TOP_ADD_RULE);
         rx = drawVecBtn(rx, VecIcon::Refresh, colors_.primary, ACT_TOP_RESET_RULES);
         rx = drawVecBtn(rx, VecIcon::Code, colors_.primary, ACT_TOP_JSON);
     } else if (currentTab_ == 2) {
-        drawTextRect(hdc, L"数据", {dpiScale(16, dpi_), 0, w / 2, topH}, colors_.text, fonts_.title);
+        drawTextRect(hdc, L"数据", {left + dpiScale(2, dpi_), 0, left + cw / 2, topH}, colors_.text, fonts_.title);
         rx = drawVecBtn(rx, VecIcon::Trash, colors_.red, ACT_TOP_CLEAR_LOGS);
         rx = drawVecBtn(rx, VecIcon::Copy, colors_.primary, ACT_TOP_COPY_LOGS);
     } else {
-        drawTextRect(hdc, L"设置", {dpiScale(16, dpi_), 0, w / 2, topH}, colors_.text, fonts_.title);
+        drawTextRect(hdc, L"设置", {left + dpiScale(2, dpi_), 0, left + cw / 2, topH}, colors_.text, fonts_.title);
     }
 }
 
@@ -2010,12 +2107,14 @@ void MainWindow::paintBottomNav(HDC hdc, int w, int h, int navH) {
     DeleteObject(br);
     drawHLine(hdc, 0, w, y0, colors_.divider);
 
+    int navLeft = 0, navW = w;
+    calcContentBounds(w, 640, navLeft, navW);
     const wchar_t* labels[4] = {L"首页", L"配置", L"数据", L"设置"};
     const VecIcon icons[4] = {VecIcon::Home, VecIcon::Doc, VecIcon::Chart, VecIcon::Gear};
-    int colW = w / 4;
+    int colW = navW / 4;
     for (int i = 0; i < 4; ++i) {
         bool active = (currentTab_ == i);
-        RECT cell{i * colW, y0, (i == 3 ? w : (i + 1) * colW), h};
+        RECT cell{navLeft + i * colW, y0, (i == 3 ? navLeft + navW : navLeft + (i + 1) * colW), h};
         int cx = (cell.left + cell.right) / 2;
         if (active) {
             int pw = std::min(colW - dpiScale(18, dpi_), dpiScale(52, dpi_));
@@ -2033,8 +2132,8 @@ void MainWindow::paintBottomNav(HDC hdc, int w, int h, int navH) {
 }
 
 int MainWindow::paintHomeTab(HDC hdc, int w, int yStart, const RECT& clip) {
-    int pad = dpiScale(kPadPx, dpi_);
-    int cw = w - pad * 2;
+    int pad = 0, cw = 0;
+    calcContentBounds(w, 640, pad, cw);
     int r = dpiScale(kCardRadiusPx, dpi_);
     int y = yStart + dpiScale(10, dpi_);
 
@@ -2210,7 +2309,8 @@ int MainWindow::paintHomeTab(HDC hdc, int w, int yStart, const RECT& clip) {
         int empH = dpiScale(184, dpi_);
         RECT emp{pad, y, pad + cw, y + empH};
         fillRoundRect(hdc, emp, r, colors_.card);
-        drawIconBadge(hdc, {w / 2 - dpiScale(22, dpi_), y + dpiScale(20, dpi_), w / 2 + dpiScale(22, dpi_), y + dpiScale(64, dpi_)},
+        int midX = pad + cw / 2;
+        drawIconBadge(hdc, {midX - dpiScale(22, dpi_), y + dpiScale(20, dpi_), midX + dpiScale(22, dpi_), y + dpiScale(64, dpi_)},
                       colors_.primarySoft, VecIcon::Rocket, colors_.primary);
         drawTextRect(hdc, L"还没有可用节点", {pad, y + dpiScale(72, dpi_), pad + cw, y + dpiScale(96, dpi_)},
                      colors_.text, fonts_.bodyBold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -2220,12 +2320,12 @@ int MainWindow::paintHomeTab(HDC hdc, int w, int yStart, const RECT& clip) {
 
         int bw = dpiScale(116, dpi_);
         int bh = dpiScale(34, dpi_);
-        RECT b1{w / 2 - bw - dpiScale(6, dpi_), y + dpiScale(130, dpi_), w / 2 - dpiScale(6, dpi_), y + dpiScale(130, dpi_) + bh};
+        RECT b1{midX - bw - dpiScale(6, dpi_), y + dpiScale(130, dpi_), midX - dpiScale(6, dpi_), y + dpiScale(130, dpi_) + bh};
         fillRoundRect(hdc, b1, bh / 2, colors_.primary);
         drawTextRect(hdc, L"剪贴板导入", b1, RGB(255, 255, 255), fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         addScrollHit(b1, clip, ACT_TOP_CLIPBOARD);
 
-        RECT b2{w / 2 + dpiScale(6, dpi_), y + dpiScale(130, dpi_), w / 2 + dpiScale(6, dpi_) + bw, y + dpiScale(130, dpi_) + bh};
+        RECT b2{midX + dpiScale(6, dpi_), y + dpiScale(130, dpi_), midX + dpiScale(6, dpi_) + bw, y + dpiScale(130, dpi_) + bh};
         fillRoundRect(hdc, b2, bh / 2, colors_.card, colors_.primary);
         drawTextRect(hdc, L"添加示例节点", b2, colors_.primary, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         addScrollHit(b2, clip, ACT_ADD_SAMPLES);
@@ -2355,8 +2455,8 @@ int MainWindow::paintHomeTab(HDC hdc, int w, int yStart, const RECT& clip) {
 }
 
 int MainWindow::paintConfigTab(HDC hdc, int w, int yStart, const RECT& clip) {
-    int pad = dpiScale(kPadPx, dpi_);
-    int cw = w - pad * 2;
+    int pad = 0, cw = 0;
+    calcContentBounds(w, 640, pad, cw);
     int r = dpiScale(kCardRadiusPx, dpi_);
     int y = yStart + dpiScale(4, dpi_);
 
@@ -2501,39 +2601,49 @@ int MainWindow::paintConfigTab(HDC hdc, int w, int yStart, const RECT& clip) {
 }
 
 int MainWindow::paintDataTab(HDC hdc, int w, int yStart, int contentH) {
-    int pad = dpiScale(kPadPx, dpi_);
+    int pad = 0, cw = 0;
+    calcContentBounds(w, 880, pad, cw);
     int gap = dpiScale(10, dpi_);
-    int cardW = (w - pad * 2 - gap) / 2;
     int cardH = dpiScale(72, dpi_);
     int r = dpiScale(kCardRadiusPx, dpi_);
     int y = yStart + dpiScale(10, dpi_);
 
-    auto drawStat = [&](int x, int sy, VecIcon icon, const wchar_t* title, const std::wstring& val, COLORREF accent) {
-        RECT rc{x, sy, x + cardW, sy + cardH};
+    auto drawStat = [&](int x, int sy, int sw, VecIcon icon, const wchar_t* title, const std::wstring& val, COLORREF accent) {
+        RECT rc{x, sy, x + sw, sy + cardH};
         fillRoundRect(hdc, rc, r, colors_.card);
         int isz = dpiScale(24, dpi_);
         RECT ib{x + dpiScale(12, dpi_), sy + dpiScale(11, dpi_), x + dpiScale(12, dpi_) + isz, sy + dpiScale(11, dpi_) + isz};
         drawIconBadge(hdc, ib, blendColor(colors_.card, accent, isDark_ ? 65 : 32), icon, accent);
-        drawTextRect(hdc, title, {ib.right + dpiScale(8, dpi_), sy + dpiScale(11, dpi_), x + cardW - dpiScale(10, dpi_), sy + dpiScale(35, dpi_)},
+        drawTextRect(hdc, title, {ib.right + dpiScale(8, dpi_), sy + dpiScale(11, dpi_), x + sw - dpiScale(10, dpi_), sy + dpiScale(35, dpi_)},
                      colors_.textMuted, fonts_.smallFont);
-        drawTextRect(hdc, val, {x + dpiScale(12, dpi_), sy + dpiScale(40, dpi_), x + cardW - dpiScale(10, dpi_), sy + dpiScale(64, dpi_)},
+        drawTextRect(hdc, val, {x + dpiScale(12, dpi_), sy + dpiScale(40, dpi_), x + sw - dpiScale(10, dpi_), sy + dpiScale(64, dpi_)},
                      colors_.text, fonts_.statNum);
     };
 
-    drawStat(pad, y, VecIcon::ArrowDown, L"下载速率", NetTools::formatBytes(traffic_.downBytesPerSec) + L"/s", colors_.primary);
-    drawStat(pad + cardW + gap, y, VecIcon::ArrowUp, L"上传速率", NetTools::formatBytes(traffic_.upBytesPerSec) + L"/s", colors_.green);
-    y += cardH + gap;
-    drawStat(pad, y, VecIcon::CloudDown, L"累计下载", NetTools::formatBytes(traffic_.totalDownBytes), colors_.purple);
-    drawStat(pad + cardW + gap, y, VecIcon::CloudUp, L"累计上传", NetTools::formatBytes(traffic_.totalUpBytes), colors_.orange);
-    y += cardH + dpiScale(14, dpi_);
+    if (cw >= dpiScale(660, dpi_)) {
+        int cardW = (cw - gap * 3) / 4;
+        drawStat(pad, y, cardW, VecIcon::ArrowDown, L"下载速率", NetTools::formatBytes(traffic_.downBytesPerSec) + L"/s", colors_.primary);
+        drawStat(pad + (cardW + gap), y, cardW, VecIcon::ArrowUp, L"上传速率", NetTools::formatBytes(traffic_.upBytesPerSec) + L"/s", colors_.green);
+        drawStat(pad + (cardW + gap) * 2, y, cardW, VecIcon::CloudDown, L"累计下载", NetTools::formatBytes(traffic_.totalDownBytes), colors_.purple);
+        drawStat(pad + (cardW + gap) * 3, y, cw - (cardW + gap) * 3, VecIcon::CloudUp, L"累计上传", NetTools::formatBytes(traffic_.totalUpBytes), colors_.orange);
+        y += cardH + dpiScale(14, dpi_);
+    } else {
+        int cardW = (cw - gap) / 2;
+        drawStat(pad, y, cardW, VecIcon::ArrowDown, L"下载速率", NetTools::formatBytes(traffic_.downBytesPerSec) + L"/s", colors_.primary);
+        drawStat(pad + cardW + gap, y, cw - cardW - gap, VecIcon::ArrowUp, L"上传速率", NetTools::formatBytes(traffic_.upBytesPerSec) + L"/s", colors_.green);
+        y += cardH + gap;
+        drawStat(pad, y, cardW, VecIcon::CloudDown, L"累计下载", NetTools::formatBytes(traffic_.totalDownBytes), colors_.purple);
+        drawStat(pad + cardW + gap, y, cw - cardW - gap, VecIcon::CloudUp, L"累计上传", NetTools::formatBytes(traffic_.totalUpBytes), colors_.orange);
+        y += cardH + dpiScale(14, dpi_);
+    }
 
     std::wstring logTitle = L"内核日志 (" + std::to_wstring(logs_.size()) + L")";
-    drawTextRect(hdc, logTitle, {pad + dpiScale(4, dpi_), y, w - pad, y + dpiScale(20, dpi_)}, colors_.textMuted, fonts_.section);
+    drawTextRect(hdc, logTitle, {pad + dpiScale(4, dpi_), y, pad + cw, y + dpiScale(20, dpi_)}, colors_.textMuted, fonts_.section);
     y += dpiScale(24, dpi_);
 
     int termBottom = yStart + contentH - dpiScale(12, dpi_);
     if (termBottom > y + dpiScale(60, dpi_)) {
-        logTermRect_ = {pad, y, w - pad, termBottom};
+        logTermRect_ = {pad, y, pad + cw, termBottom};
         fillRoundRect(hdc, logTermRect_, r, colors_.termBg);
         if (logs_.empty()) {
             drawTextRect(hdc, L"暂无日志输出", logTermRect_, colors_.textMuted, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -2559,8 +2669,8 @@ int MainWindow::paintDataTab(HDC hdc, int w, int yStart, int contentH) {
 }
 
 int MainWindow::paintSettingsTab(HDC hdc, int w, int yStart, const RECT& clip) {
-    int pad = dpiScale(kPadPx, dpi_);
-    int cw = w - pad * 2;
+    int pad = 0, cw = 0;
+    calcContentBounds(w, 640, pad, cw);
     int r = dpiScale(kCardRadiusPx, dpi_);
     int rowH = dpiScale(46, dpi_);
     int badgeSz = dpiScale(26, dpi_);

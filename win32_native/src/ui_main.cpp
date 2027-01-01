@@ -2154,7 +2154,7 @@ int MainWindow::paintConfigTab(HDC hdc, int w, int yStart, const RECT& clip) {
     int y = yStart + dpiScale(4, dpi_);
 
     // 国内分流卡片
-    int cardH = dpiScale(106, dpi_);
+    int cardH = dpiScale(114, dpi_);
     fillRoundRect(hdc, {pad, y, pad + cw, y + cardH}, r, colors_.card);
     drawTextRect(hdc, L"绕过局域网及中国大陆",
                  {pad + dpiScale(16, dpi_), y + dpiScale(10, dpi_), pad + cw - dpiScale(66, dpi_), y + dpiScale(32, dpi_)},
@@ -2168,12 +2168,17 @@ int MainWindow::paintConfigTab(HDC hdc, int w, int yStart, const RECT& clip) {
 
     drawHLine(hdc, pad + dpiScale(16, dpi_), pad + cw, y + dpiScale(62, dpi_), colors_.divider);
     std::wstring dateStr = ruleSetDate_.empty() ? L"内置版本" : utf8ToWide(ruleSetDate_);
-    std::wstring rsTxt = ruleSetPaths_.isReady()
-        ? (L"● 规则集就绪 (geosite-cn / geoip-cn · " + dateStr + L")")
+    std::wstring rsTitle = ruleSetPaths_.isReady()
+        ? L"● 中国大陆规则集就绪"
         : L"● 规则集缺失，请点击右侧更新";
-    drawTextRect(hdc, rsTxt, {pad + dpiScale(16, dpi_), y + dpiScale(64, dpi_), pad + cw - dpiScale(94, dpi_), y + cardH},
-                 ruleSetPaths_.isReady() ? colors_.green : colors_.orange, fonts_.smallFont);
-    RECT updRc{pad + cw - dpiScale(92, dpi_), y + dpiScale(70, dpi_), pad + cw - dpiScale(10, dpi_), y + dpiScale(98, dpi_)};
+    std::wstring rsSub = L"geosite-cn · geoip-cn · " + dateStr;
+    drawTextRect(hdc, rsTitle,
+                 {pad + dpiScale(16, dpi_), y + dpiScale(69, dpi_), pad + cw - dpiScale(96, dpi_), y + dpiScale(89, dpi_)},
+                 ruleSetPaths_.isReady() ? colors_.green : colors_.orange, fonts_.body);
+    drawTextRect(hdc, rsSub,
+                 {pad + dpiScale(16, dpi_), y + dpiScale(89, dpi_), pad + cw - dpiScale(96, dpi_), y + dpiScale(108, dpi_)},
+                 colors_.textMuted, fonts_.smallFont);
+    RECT updRc{pad + cw - dpiScale(92, dpi_), y + dpiScale(74, dpi_), pad + cw - dpiScale(10, dpi_), y + dpiScale(102, dpi_)};
     fillRoundRect(hdc, updRc, dpiScale(8, dpi_), blendColor(colors_.card, colors_.primary, 28));
     drawTextRect(hdc, isUpdatingRules_ ? L"更新中..." : L"更新规则集", updRc, colors_.primary, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     if (!isUpdatingRules_) addScrollHit(updRc, clip, ACT_UPDATE_RULESETS);
@@ -2220,6 +2225,67 @@ int MainWindow::paintConfigTab(HDC hdc, int w, int yStart, const RECT& clip) {
         }
         y += static_cast<int>(state_.rules.size()) * rowH + dpiScale(14, dpi_);
     }
+
+    // 内置生效规则链展示卡片（与 Android 端保持一致）
+    drawTextRect(hdc, L"内置生效规则（按匹配顺序执行，无需手动添加）",
+                 {pad + dpiScale(4, dpi_), y, pad + cw, y + dpiScale(22, dpi_)}, colors_.textMuted, fonts_.section);
+    y += dpiScale(26, dpi_);
+
+    int enabledCustomCount = 0;
+    for (const auto& rule : state_.rules) {
+        if (rule.enabled) ++enabledCustomCount;
+    }
+    bool cnActive = state_.settings.bypassCn && ruleSetPaths_.isReady();
+    bool isDirectMode = (state_.settings.routingMode == GlobalRoutingMode::Direct);
+
+    int bRowH = dpiScale(52, dpi_);
+    fillRoundRect(hdc, {pad, y, pad + cw, y + bRowH * 5}, r, colors_.card);
+    auto drawBuiltinRow = [&](int idx, const wchar_t* tag, COLORREF tagColor,
+                              const std::wstring& title, const std::wstring& sub, bool dimmed = false) {
+        int ry = y + idx * bRowH;
+        if (idx > 0) drawHLine(hdc, pad + dpiScale(14, dpi_), pad + cw, ry, colors_.divider);
+        RECT tagRc{pad + dpiScale(12, dpi_), ry + dpiScale(15, dpi_), pad + dpiScale(50, dpi_), ry + dpiScale(37, dpi_)};
+        fillRoundRect(hdc, tagRc, dpiScale(6, dpi_), blendColor(colors_.card, tagColor, dimmed ? 18 : 36));
+        drawTextRect(hdc, tag, tagRc, dimmed ? colors_.textMuted : tagColor, fonts_.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        drawTextRect(hdc, title,
+                     {pad + dpiScale(58, dpi_), ry + dpiScale(8, dpi_), pad + cw - dpiScale(14, dpi_), ry + dpiScale(28, dpi_)},
+                     dimmed ? colors_.textMuted : colors_.text, fonts_.body);
+        drawTextRect(hdc, sub,
+                     {pad + dpiScale(58, dpi_), ry + dpiScale(29, dpi_), pad + cw - dpiScale(14, dpi_), ry + dpiScale(46, dpi_)},
+                     colors_.textMuted, fonts_.smallFont);
+    };
+
+    drawBuiltinRow(
+        0, L"1", colors_.purple,
+        L"自定义规则（已启用 " + std::to_wstring(enabledCustomCount) + L" 条）",
+        L"最高优先级，命中后直接执行对应策略"
+    );
+    drawBuiltinRow(
+        1, L"直连", colors_.green,
+        L"IP-PRIVATE · 局域网与私有地址",
+        L"127.0.0.0/8、10.0.0.0/8、192.168.0.0/16 等"
+    );
+    drawBuiltinRow(
+        2, L"直连", colors_.green,
+        L"geosite-cn / geosite-private",
+        cnActive
+            ? L"中国大陆网站域名直连 + 阿里 DNS (223.5.5.5)"
+            : (state_.settings.bypassCn ? L"规则集缺失，请先点击上方「更新规则集」" : L"已关闭（上方开关关闭）"),
+        !cnActive
+    );
+    drawBuiltinRow(
+        3, L"直连", colors_.green,
+        L"geoip-cn · 中国大陆 IP 段",
+        cnActive ? L"命中国内 IP 段直接连接" : L"当前未启用",
+        !cnActive
+    );
+    drawBuiltinRow(
+        4, isDirectMode ? L"直连" : L"代理",
+        isDirectMode ? colors_.green : colors_.primary,
+        L"FINAL · 其余未匹配流量兜底",
+        isDirectMode ? L"当前全局路由为「直连」" : L"默认走当前选中节点（海外流量）"
+    );
+    y += bRowH * 5 + dpiScale(16, dpi_);
 
     return y - yStart + dpiScale(12, dpi_);
 }

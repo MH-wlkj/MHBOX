@@ -2308,8 +2308,8 @@ int MainWindow::paintHomeTab(HDC hdc, int w, int yStart, const RECT& clip) {
 
     RECT swConn{pad + cw - dpiScale(60, dpi_), y + (connRowH - dpiScale(26, dpi_)) / 2,
                 pad + cw - dpiScale(12, dpi_), y + (connRowH + dpiScale(26, dpi_)) / 2};
-    addScrollHit({pad, y, pad + cw, y + connRowH}, clip, ACT_TOGGLE_CONNECT);
     drawIosSwitch(hdc, swConn, isConnected_, colors_.green, colors_.switchOff);
+    addScrollHit(swConn, clip, ACT_TOGGLE_CONNECT);
     y += connRowH;
 
     // 连接后实时速率与真连接测试条
@@ -2334,9 +2334,8 @@ int MainWindow::paintHomeTab(HDC hdc, int w, int yStart, const RECT& clip) {
         y += rateStripH;
     }
 
-    // 全局路由行（带圆角下拉胶囊）
+    // 全局路由行（仅点击右侧圆角下拉胶囊触发）
     drawHLine(hdc, textX, pad + cw, y, colors_.divider);
-    RECT routeRc{pad, y, pad + cw, y + routeRowH};
     drawIconBadge(hdc, {badgeX, y + (routeRowH - badgeSz) / 2, badgeX + badgeSz, y + (routeRowH + badgeSz) / 2},
                   colors_.primary, VecIcon::Route);
     drawTextRect(hdc, L"全局路由", {textX, y, pad + cw / 2 + dpiScale(20, dpi_), y + routeRowH}, colors_.text, fonts_.body);
@@ -2351,7 +2350,7 @@ int MainWindow::paintHomeTab(HDC hdc, int w, int yStart, const RECT& clip) {
     drawVectorIcon(hdc, {routePill.right - dpiScale(20, dpi_), routePill.top + dpiScale(7, dpi_),
                          routePill.right - dpiScale(6, dpi_), routePill.bottom - dpiScale(7, dpi_)},
                    VecIcon::ChevronDown, colors_.textMuted, 1.9f);
-    addScrollHit(routeRc, clip, ACT_PICK_ROUTING);
+    addScrollHit(routePill, clip, ACT_PICK_ROUTING);
     y += routeRowH;
 
     // 虚拟网卡 (TUN) 行
@@ -2822,7 +2821,7 @@ int MainWindow::paintSettingsTab(HDC hdc, int w, int yStart, const RECT& clip) {
             drawVectorIcon(hdc, {pill.right - dpiScale(20, dpi_), pill.top + dpiScale(7, dpi_),
                                  pill.right - dpiScale(6, dpi_), pill.bottom - dpiScale(7, dpi_)},
                            VecIcon::ChevronDown, colors_.textMuted, 1.9f);
-            addScrollHit({pad, ry, pad + cw, ry + rowH}, clip, action);
+            addScrollHit(pill, clip, action);
         } else {
             drawTextRect(hdc, val, {pad + cw / 2, ry, pad + cw - dpiScale(action != 0 ? 30 : 14, dpi_), ry + rowH},
                          valColor == CLR_INVALID ? colors_.textMuted : valColor, fonts_.smallFont, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);

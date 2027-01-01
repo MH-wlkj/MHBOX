@@ -654,6 +654,7 @@ struct NodeDetailCtx {
     HBRUSH bgBrush = nullptr;
 
     RECT detourRowRc{};
+    RECT detourPillRc{};
     RECT copyBtnRc{};
     RECT deleteBtnRc{};
     RECT cancelBtnRc{};
@@ -676,7 +677,7 @@ struct NodeDetailCtx {
 
     int hitTest(int x, int y) const {
         POINT pt{x, y};
-        if (PtInRect(&detourRowRc, pt)) return 1;
+        if (PtInRect(&detourPillRc, pt)) return 1;
         if (PtInRect(&copyBtnRc, pt)) return 2;
         if (PtInRect(&deleteBtnRc, pt)) return 3;
         if (PtInRect(&cancelBtnRc, pt)) return 4;
@@ -896,12 +897,6 @@ LRESULT CALLBACK NodeDetailWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RECT detourCard{pad, y, pad + cw, y + detourCardH};
             fillRoundRect(mem, detourCard, cardR, c.card);
 
-            if (ctx->hoverId == 1) {
-                RECT hoverRc{pad + dpiScale(4, dpi), y + dpiScale(4, dpi),
-                             pad + cw - dpiScale(4, dpi), y + dpiScale(49, dpi)};
-                fillRoundRect(mem, hoverRc, dpiScale(9, dpi),
-                              gDarkMode ? RGB(34, 42, 56) : RGB(238, 245, 255));
-            }
             int bsz = dpiScale(28, dpi);
             RECT cIcon{pad + dpiScale(14, dpi), y + (dpiScale(52, dpi) - bsz) / 2,
                        pad + dpiScale(14, dpi) + bsz, y + (dpiScale(52, dpi) + bsz) / 2};
@@ -916,6 +911,7 @@ LRESULT CALLBACK NodeDetailWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                       dpiScale(118, dpi), pillMaxW);
             RECT pillRc{pad + cw - dpiScale(14, dpi) - estPillW, y + (dpiScale(52, dpi) - pillH) / 2,
                         pad + cw - dpiScale(14, dpi), y + (dpiScale(52, dpi) + pillH) / 2};
+            ctx->detourPillRc = pillRc;
             COLORREF pillBg = (ctx->hoverId == 1)
                 ? blendColor(c.cardSub, c.primary, gDarkMode ? 45 : 22)
                 : c.cardSub;
@@ -1282,6 +1278,7 @@ struct AddSocks5Ctx {
 
     RECT pasteBtnRc{};
     RECT detourRowRc{};
+    RECT detourPillRc{};
     RECT cancelBtnRc{};
     RECT saveBtnRc{};
 
@@ -1313,7 +1310,7 @@ struct AddSocks5Ctx {
     int hitTest(int x, int y) const {
         POINT pt{x, y};
         if (PtInRect(&pasteBtnRc, pt)) return 1;
-        if (PtInRect(&detourRowRc, pt)) return 2;
+        if (PtInRect(&detourPillRc, pt)) return 2;
         if (PtInRect(&cancelBtnRc, pt)) return 3;
         if (PtInRect(&saveBtnRc, pt)) return 4;
         return 0;
@@ -1637,12 +1634,6 @@ LRESULT CALLBACK AddSocks5WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // 卡片 3：前置代理（链式转发）
             int c3H = dpiScale(104, dpi);
             fillRoundRect(mem, {pad, y, pad + cw, y + c3H}, cardR, c.card);
-            if (ctx->hoverId == 2) {
-                RECT hoverRc{pad + dpiScale(4, dpi), y + dpiScale(4, dpi),
-                             pad + cw - dpiScale(4, dpi), y + dpiScale(49, dpi)};
-                fillRoundRect(mem, hoverRc, dpiScale(9, dpi),
-                              gDarkMode ? RGB(34, 42, 56) : RGB(238, 245, 255));
-            }
             int bsz = dpiScale(28, dpi);
             RECT cIcon{pad + innerPad, y + (dpiScale(52, dpi) - bsz) / 2,
                        pad + innerPad + bsz, y + (dpiScale(52, dpi) + bsz) / 2};
@@ -1658,6 +1649,7 @@ LRESULT CALLBACK AddSocks5WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                       dpiScale(118, dpi), pillMaxW);
             RECT pillRc{pad + cw - innerPad - estPillW, y + (dpiScale(52, dpi) - pillH) / 2,
                         pad + cw - innerPad, y + (dpiScale(52, dpi) + pillH) / 2};
+            ctx->detourPillRc = pillRc;
             COLORREF pillBg = (ctx->hoverId == 2)
                 ? blendColor(c.cardSub, c.primary, gDarkMode ? 45 : 22)
                 : c.cardSub;

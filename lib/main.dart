@@ -91,8 +91,10 @@ class _Proxy778AppState extends State<Proxy778App> with WidgetsBindingObserver {
         isDark ? const Color(0xFF000000) : const Color(0xFFF2F2F7);
     final cardColor =
         isDark ? const Color(0xFF1C1C1E) : const Color(0xFFFFFFFF);
+    final barColor =
+        isDark ? const Color(0xFF161618) : const Color(0xFFFFFFFF);
     final dividerColor =
-        isDark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA);
+        isDark ? const Color(0xFF303034) : const Color(0xFFE5E5EA);
 
     final colorScheme = ColorScheme.fromSeed(
       seedColor: primary,
@@ -109,21 +111,36 @@ class _Proxy778AppState extends State<Proxy778App> with WidgetsBindingObserver {
       cardColor: cardColor,
       dividerColor: dividerColor,
       appBarTheme: AppBarTheme(
-        backgroundColor: scaffoldBg,
+        backgroundColor: barColor,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+        scrolledUnderElevation: 0,
         centerTitle: false,
+        iconTheme: const IconThemeData(color: primary),
+        actionsIconTheme: const IconThemeData(color: primary),
+        shape: Border(
+          bottom: BorderSide(color: dividerColor, width: 0.5),
+        ),
         titleTextStyle: TextStyle(
-          color: isDark ? Colors.white : Colors.black,
-          fontSize: 20,
+          color: isDark ? Colors.white : const Color(0xFF14161C),
+          fontSize: 19,
           fontWeight: FontWeight.w700,
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor:
-            isDark ? const Color(0xFF121214) : const Color(0xFFF9F9FB),
-        indicatorColor: primary.withValues(alpha: isDark ? 0.25 : 0.12),
+        backgroundColor: barColor,
+        indicatorColor:
+            isDark ? primary.withValues(alpha: 0.25) : const Color(0xFFE8F2FF),
         height: 62,
+        iconTheme: WidgetStateProperty.resolveWith((states) {
+          final selected = states.contains(WidgetState.selected);
+          return IconThemeData(
+            size: 22,
+            color: selected
+                ? primary
+                : (isDark ? const Color(0xFF8E8E93) : const Color(0xFF868A94)),
+          );
+        }),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return TextStyle(
@@ -131,7 +148,7 @@ class _Proxy778AppState extends State<Proxy778App> with WidgetsBindingObserver {
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
             color: selected
                 ? primary
-                : (isDark ? const Color(0xFF8E8E93) : const Color(0xFF636366)),
+                : (isDark ? const Color(0xFF8E8E93) : const Color(0xFF868A94)),
           );
         }),
       ),

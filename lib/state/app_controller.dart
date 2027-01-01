@@ -46,7 +46,7 @@ class AppController extends ChangeNotifier {
 
   /// 独立轻量通知器，避免高频流量/日志或单次主题切换触发整棵应用树重建。
   final ValueNotifier<AppThemeMode> themeModeNotifier =
-      ValueNotifier<AppThemeMode>(AppThemeMode.system);
+      ValueNotifier<AppThemeMode>(AppThemeMode.light);
   final ValueNotifier<TrafficSnapshot> trafficNotifier =
       ValueNotifier<TrafficSnapshot>(const TrafficSnapshot());
   final ValueNotifier<int> logVersionNotifier = ValueNotifier<int>(0);
@@ -66,6 +66,7 @@ class AppController extends ChangeNotifier {
   bool _isConnected = false;
   bool _isBusy = false;
   bool _isTestingAll = false;
+  final Set<String> _testingNodeIds = {};
   int? _realDelayMs;
   bool _isTestingRealDelay = false;
   bool _isAdministrator = false;
@@ -96,6 +97,7 @@ class AppController extends ChangeNotifier {
   bool get isConnected => _isConnected;
   bool get isBusy => _isBusy;
   bool get isTestingAll => _isTestingAll;
+  Set<String> get testingNodeIds => Set.unmodifiable(_testingNodeIds);
   int? get realDelayMs => _realDelayMs;
   bool get isTestingRealDelay => _isTestingRealDelay;
   bool get isAdministrator => _isAdministrator;
@@ -476,12 +478,109 @@ class AppController extends ChangeNotifier {
   String buildCurrentConfigJson() {
     return SingBoxConfigBuilder.buildJson(
       selectedNode: selectedNode,
+      allNodes: _nodes,
       settings: _settings,
       rules: _rules,
       ruleSetPaths: _ruleSetPaths,
       logFilePath: _logFilePath,
       isAndroidVpn: Platform.isAndroid,
     );
+  }
+
+  /// 按 ID 查找节点。
+  ProxyNode? findNodeById(String? id) {
+    if (id == null || id.isEmpty) return null;
+    for (final n in _nodes) {
+      if (n.id == id) return n;
+    }
+    return null;
+  }
+
+  /// 检查为 [nodeId] 设置前置代理 [candidateDetourId] 是否会产生环路或超过 4 跳。
+  bool wouldCreateDetourCycle(String nodeId, String? candidateDetourId) {
+    if (candidateDetourId == null || candidateDetourId.isEmpty) return false;
+    if (candidateDetourId == nodeId) return true;
+    final visited = <String>{nodeId};
+    String? cur = candidateDetourId;
+    var hops = 0;
+    while (cur != null && cur.isNotEmpty) {
+      if (visited.contains(cur)) return true;
+      hops += 1;
+      if (hops > 4) return true;
+      visited.add(cur);
+      cur = findNodeById(cur)?.detourNodeId;
+    }
+    return false;
+  }
+
+  /// 返回节点链式路径展示文案（如 `中转节点 → 落地节点`）。
+  String formatNodeChainLabel(ProxyNode node) {
+    final names = <String>[node.name];
+    final visited = <String>{node.id};
+    String? cur = node.detourNodeId;
+    while (cur != null && cur.isNotEmpty && names.length < 5) {
+      if (visited.contains(cur)) break;
+      final prev = findNodeById(cur);
+      if (prev == null) break;
+      visited.add(prev.id);
+      names.insert(0, prev.name);
+      cur = prev.detourNodeId;
+    }
+    return names.join(' → ');
+  }
+
+  /// 为指定节点设置或清除链式前置代理。
+  Future<bool> setNodeDetour(String nodeId, String? detourNodeId) async {
+    final normalized =
+        (detourNodeId != null && detourNodeId.trim().isNotEmpty)
+            ? detourNodeId.trim()
+            : null;
+    if (wouldCreateDetourCycle(nodeId, normalized)) {
+      return false;
+    }
+    final idx = _nodes.indexWhere((n) => n.id == nodeId);
+    if (idx == -1) return false;
+    final old = _nodes[idx];
+    if (old.detourNodeId == normalized) return true;
+
+    _nodes = [
+      for (final n in _nodes)
+        if (n.id == nodeId)
+          (normalized == null
+              ? n.copyWith(clearDetour: true)
+              : n.copyWith(detourNodeId: normalized))
+        else
+          n,
+    ];
+    _syncTrayState();
+    notifyListeners();
+    await _persist();
+    if (_isConnected && _isNodeInSelectedChain(nodeId)) {
+      await connect();
+    }
+    return true;
+  }
+
+  bool _isNodeInSelectedChain(String nodeId) {
+    var cur = selectedNode;
+    final visited = <String>{};
+    while (cur != null && !visited.contains(cur.id)) {
+      if (cur.id == nodeId) return true;
+      visited.add(cur.id);
+      cur = findNodeById(cur.detourNodeId);
+    }
+    return false;
+  }
+
+  void _clearDanglingDetours(Set<String> removedIds) {
+    if (removedIds.isEmpty) return;
+    _nodes = [
+      for (final n in _nodes)
+        if (n.detourNodeId != null && removedIds.contains(n.detourNodeId))
+          n.copyWith(clearDetour: true)
+        else
+          n,
+    ];
   }
 
   /// 在线更新中国大陆官方规则集 (.srs)。
@@ -821,16 +920,18 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  /// 删除指定节点。
+  /// 删除指定节点（同步清理指向该节点的链式引用）。
   Future<void> deleteNode(String nodeId) async {
     final wasSelected = _selectedNodeId == nodeId;
+    final affectedChain = _isNodeInSelectedChain(nodeId);
     _nodes = _nodes.where((n) => n.id != nodeId).toList();
+    _clearDanglingDetours({nodeId});
     if (wasSelected) {
       _selectedNodeId = _nodes.isNotEmpty ? _nodes.first.id : null;
     }
     notifyListeners();
     await _persist();
-    if (wasSelected && _isConnected) {
+    if ((wasSelected || affectedChain) && _isConnected) {
       if (_selectedNodeId == null &&
           _settings.routingMode != GlobalRoutingMode.direct) {
         await disconnect();
@@ -963,15 +1064,18 @@ class AppController extends ChangeNotifier {
     return null;
   }
 
-  /// 删除订阅及其所有节点。
+  /// 删除订阅及其所有节点（同步清理悬空链式引用）。
   Future<void> deleteSubscription(String subscriptionId) async {
     final index = _subscriptions.indexWhere((s) => s.id == subscriptionId);
     if (index == -1) return;
     final sub = _subscriptions[index];
-    final affectedSelected = selectedNode?.group == sub.name;
+    final removedIds =
+        _nodes.where((n) => n.group == sub.name).map((n) => n.id).toSet();
+    final affectedSelected = removedIds.any(_isNodeInSelectedChain);
     _subscriptions =
         _subscriptions.where((s) => s.id != subscriptionId).toList();
     _nodes = _nodes.where((n) => n.group != sub.name).toList();
+    _clearDanglingDetours(removedIds);
     if (_selectedNodeId != null &&
         !_nodes.any((n) => n.id == _selectedNodeId)) {
       _selectedNodeId = _nodes.isNotEmpty ? _nodes.first.id : null;
@@ -985,6 +1089,26 @@ class AppController extends ChangeNotifier {
       } else {
         await connect();
       }
+    }
+  }
+
+  /// 单独测速指定节点并原地刷新延迟。
+  Future<int> testSingleNode(String nodeId) async {
+    final node = findNodeById(nodeId);
+    if (node == null || _testingNodeIds.contains(nodeId)) return -1;
+    _testingNodeIds.add(nodeId);
+    notifyListeners();
+    try {
+      final ms = await LatencyTester.tcpPing(node.server, node.port);
+      final idx = _nodes.indexWhere((n) => n.id == nodeId);
+      if (idx != -1) {
+        _nodes[idx] = _nodes[idx].copyWith(latencyMs: ms);
+        await _persist();
+      }
+      return ms;
+    } finally {
+      _testingNodeIds.remove(nodeId);
+      notifyListeners();
     }
   }
 

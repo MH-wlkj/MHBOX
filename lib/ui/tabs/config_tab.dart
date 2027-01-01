@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../models/app_settings.dart';
 import '../../models/routing_rule.dart';
 import '../../state/app_controller.dart';
+import '../widgets/ios_icon_badge.dart';
 
 /// 配置页：管理分流规则并预览生成的 sing-box JSON。
 class ConfigTab extends StatelessWidget {
@@ -205,7 +206,7 @@ class ConfigTab extends StatelessWidget {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
         children: [
           _buildCnBypassCard(context, theme),
           const SizedBox(height: 16),
@@ -399,6 +400,10 @@ class ConfigTab extends StatelessWidget {
         children: [
           SwitchListTile.adaptive(
             dense: true,
+            secondary: const IosIconBadge(
+              icon: CupertinoIcons.globe,
+              color: Color(0xFF34C759),
+            ),
             title: const Text(
               '绕过局域网及中国大陆',
               style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),

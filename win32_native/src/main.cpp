@@ -2,6 +2,11 @@
 #include <winsock2.h>
 #include <commctrl.h>
 #include <objbase.h>
+#include <objidl.h>
+#include <algorithm>
+using std::min;
+using std::max;
+#include <gdiplus.h>
 
 #include <cstring>
 
@@ -21,6 +26,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     }
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    Gdiplus::GdiplusStartupInput gdipInput{};
+    ULONG_PTR gdipToken = 0;
+    Gdiplus::GdiplusStartup(&gdipToken, &gdipInput, nullptr);
 
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -67,6 +76,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     }
 
     WSACleanup();
+    Gdiplus::GdiplusShutdown(gdipToken);
     CoUninitialize();
     if (hMutex) CloseHandle(hMutex);
     return 0;

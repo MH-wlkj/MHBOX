@@ -11,6 +11,7 @@ class SingBoxConfigBuilder {
   /// 生成 sing-box 配置对象。
   static Map<String, dynamic> build({
     ProxyNode? selectedNode,
+    List<ProxyNode> allNodes = const [],
     required AppSettings settings,
     required List<RoutingRule> rules,
     RuleSetPaths? ruleSetPaths,
@@ -82,7 +83,26 @@ class SingBoxConfigBuilder {
 
     final outbounds = <Map<String, dynamic>>[];
     if (useProxyOutbound) {
-      outbounds.add(_buildProxyOutbound(selectedNode));
+      final chain = _resolveDetourChain(selectedNode, allNodes);
+      // 先输出各跳前置代理 outbound（chain_0 -> chain_1 -> ...），最后输出落地节点 proxy
+      for (var i = 0; i < chain.length - 1; i++) {
+        final detourTag = i > 0 ? 'chain_${i - 1}' : null;
+        outbounds.add(
+          _buildProxyOutbound(
+            chain[i],
+            tag: 'chain_$i',
+            detourTag: detourTag,
+          ),
+        );
+      }
+      final lastDetour = chain.length > 1 ? 'chain_${chain.length - 2}' : null;
+      outbounds.add(
+        _buildProxyOutbound(
+          selectedNode,
+          tag: 'proxy',
+          detourTag: lastDetour,
+        ),
+      );
     }
     outbounds.add({
       'type': 'direct',
@@ -171,6 +191,7 @@ class SingBoxConfigBuilder {
   /// 生成格式化后的 JSON 字符串。
   static String buildJson({
     ProxyNode? selectedNode,
+    List<ProxyNode> allNodes = const [],
     required AppSettings settings,
     required List<RoutingRule> rules,
     RuleSetPaths? ruleSetPaths,
@@ -179,6 +200,7 @@ class SingBoxConfigBuilder {
   }) {
     final map = build(
       selectedNode: selectedNode,
+      allNodes: allNodes,
       settings: settings,
       rules: rules,
       ruleSetPaths: ruleSetPaths,
@@ -186,6 +208,34 @@ class SingBoxConfigBuilder {
       isAndroidVpn: isAndroidVpn,
     );
     return const JsonEncoder.withIndent('  ').convert(map);
+  }
+
+  /// 沿 detourNodeId 反向追溯整条链式代理链路（最多 4 跳前置，防环路）。
+  /// 返回有序列表 [第一跳前置, ..., 最终落地节点]。
+  static List<ProxyNode> _resolveDetourChain(
+    ProxyNode selected,
+    List<ProxyNode> allNodes,
+  ) {
+    final chain = <ProxyNode>[selected];
+    final visited = <String>{selected.id};
+    String? currentDetourId = selected.detourNodeId;
+    while (currentDetourId != null &&
+        currentDetourId.isNotEmpty &&
+        chain.length < 5) {
+      if (visited.contains(currentDetourId)) break;
+      ProxyNode? prev;
+      for (final n in allNodes) {
+        if (n.id == currentDetourId) {
+          prev = n;
+          break;
+        }
+      }
+      if (prev == null) break;
+      visited.add(prev.id);
+      chain.insert(0, prev);
+      currentDetourId = prev.detourNodeId;
+    }
+    return chain;
   }
 
   /// 将用户自定义域名规则同步映射为 DNS 分流规则，防止国内外 DNS 污染。
@@ -239,17 +289,23 @@ class SingBoxConfigBuilder {
     }
   }
 
-  /// 将 ProxyNode 转换为对应的 sing-box outbound 对象。
-  static Map<String, dynamic> _buildProxyOutbound(ProxyNode node) {
+  /// 将 ProxyNode 转换为对应的 sing-box outbound 对象（支持链式 detour）。
+  static Map<String, dynamic> _buildProxyOutbound(
+    ProxyNode node, {
+    String tag = 'proxy',
+    String? detourTag,
+  }) {
     final p = node.params;
+    final hasDetour = detourTag != null && detourTag.isNotEmpty;
     switch (node.protocol) {
       case ProxyProtocol.vless:
         final out = <String, dynamic>{
           'type': 'vless',
-          'tag': 'proxy',
+          'tag': tag,
           'server': node.server,
           'server_port': node.port,
           'uuid': (p['uuid'] ?? '').toString(),
+          if (hasDetour) 'detour': detourTag,
         };
         var flow = (p['flow'] ?? '').toString().trim();
         if (flow.endsWith('-udp443')) {
@@ -267,7 +323,7 @@ class SingBoxConfigBuilder {
       case ProxyProtocol.vmess:
         final out = <String, dynamic>{
           'type': 'vmess',
-          'tag': 'proxy',
+          'tag': tag,
           'server': node.server,
           'server_port': node.port,
           'uuid': (p['uuid'] ?? '').toString(),
@@ -275,6 +331,7 @@ class SingBoxConfigBuilder {
               ? p['security'].toString()
               : 'auto',
           'alter_id': (p['alterId'] as num?)?.toInt() ?? 0,
+          if (hasDetour) 'detour': detourTag,
         };
         final tls = _buildTls(node, forceEnable: p['tls'] == 'tls');
         if (tls != null) out['tls'] = tls;
@@ -286,10 +343,11 @@ class SingBoxConfigBuilder {
       case ProxyProtocol.trojan:
         final out = <String, dynamic>{
           'type': 'trojan',
-          'tag': 'proxy',
+          'tag': tag,
           'server': node.server,
           'server_port': node.port,
           'password': (p['password'] ?? '').toString(),
+          if (hasDetour) 'detour': detourTag,
         };
         final tls = _buildTls(node, forceEnable: true);
         if (tls != null) out['tls'] = tls;
@@ -300,20 +358,22 @@ class SingBoxConfigBuilder {
       case ProxyProtocol.shadowsocks:
         return {
           'type': 'shadowsocks',
-          'tag': 'proxy',
+          'tag': tag,
           'server': node.server,
           'server_port': node.port,
           'method': (p['method'] ?? 'aes-256-gcm').toString(),
           'password': (p['password'] ?? '').toString(),
+          if (hasDetour) 'detour': detourTag,
         };
 
       case ProxyProtocol.hysteria2:
         final out = <String, dynamic>{
           'type': 'hysteria2',
-          'tag': 'proxy',
+          'tag': tag,
           'server': node.server,
           'server_port': node.port,
           'password': (p['password'] ?? '').toString(),
+          if (hasDetour) 'detour': detourTag,
           'tls': {
             'enabled': true,
             if ((p['sni'] ?? '').toString().isNotEmpty)

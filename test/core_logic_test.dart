@@ -336,6 +336,64 @@ void main() {
       }
     });
 
+    test('链式代理单跳与两跳 detour 生成及环路保护通过 sing-box check', () async {
+      final hop0 = UriParser.parseSingle(vlessRealityUri)!.copyWith(
+        id: 'hop0',
+        name: 'IEPL中转',
+      );
+      final hop1 = UriParser.parseSingle(trojanUri)!.copyWith(
+        id: 'hop1',
+        name: '香港跳板',
+        detourNodeId: 'hop0',
+      );
+      final landing = UriParser.parseSingle(hy2Uri)!.copyWith(
+        id: 'landing',
+        name: '美国落地',
+        detourNodeId: 'hop1',
+      );
+      final allNodes = [hop0, hop1, landing];
+
+      // 两跳链路：chain_0 (hop0) -> chain_1 (hop1) -> proxy (landing)
+      final cfg = SingBoxConfigBuilder.build(
+        selectedNode: landing,
+        allNodes: allNodes,
+        settings: const AppSettings(routingMode: GlobalRoutingMode.proxy),
+        rules: const [],
+      );
+      final outbounds =
+          (cfg['outbounds'] as List).cast<Map<String, dynamic>>();
+      expect(outbounds.map((e) => e['tag']).toList(), [
+        'chain_0',
+        'chain_1',
+        'proxy',
+        'direct',
+      ]);
+      expect(outbounds[0].containsKey('detour'), isFalse);
+      expect(outbounds[1]['detour'], 'chain_0');
+      expect(outbounds[2]['detour'], 'chain_1');
+      await verifyWithCore(
+        const JsonEncoder.withIndent('  ').convert(cfg),
+        'CHAIN-2-HOP',
+      );
+
+      // 环路保护：即使人为造出 A -> B -> A 也不得死循环
+      final cycA = hop0.copyWith(detourNodeId: 'hop1');
+      final cycCfg = SingBoxConfigBuilder.build(
+        selectedNode: hop1,
+        allNodes: [cycA, hop1],
+        settings: const AppSettings(routingMode: GlobalRoutingMode.proxy),
+        rules: const [],
+      );
+      await verifyWithCore(
+        const JsonEncoder.withIndent('  ').convert(cycCfg),
+        'CHAIN-CYCLE-SAFE',
+      );
+
+      // detourNodeId JSON 往返序列化
+      final round = ProxyNode.fromJson(landing.toJson());
+      expect(round.detourNodeId, 'hop1');
+    });
+
     test('WS/HTTPUpgrade 强制 ALPN 为 http/1.1，gRPC 强制 h2，并通过 sing-box check', () async {
       const wsUri =
           'vless://11111111-1111-1111-1111-111111111111@ws.example.com:443'

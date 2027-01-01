@@ -17,7 +17,8 @@ public:
         const AppSettings& settings,
         const std::vector<RoutingRule>& rules,
         const RuleSetPaths* ruleSetPaths = nullptr,
-        const std::string& logFilePath = ""
+        const std::string& logFilePath = "",
+        const std::vector<ProxyNode>* allNodes = nullptr
     );
 
     static std::string buildJson(
@@ -25,7 +26,8 @@ public:
         const AppSettings& settings,
         const std::vector<RoutingRule>& rules,
         const RuleSetPaths* ruleSetPaths = nullptr,
-        const std::string& logFilePath = ""
+        const std::string& logFilePath = "",
+        const std::vector<ProxyNode>* allNodes = nullptr
     );
 };
 

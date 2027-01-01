@@ -9,7 +9,7 @@
 
 前往 [**GitHub Releases（最新版本）**](https://github.com/MH-wlkj/MHBOX/releases/latest) 直接下载：
 
-- **Windows 10/11 (x64)**：`MHBOX-Setup-1.1.2-x64.exe`
+- **Windows 10/11 (x64)**：`MHBOX-Setup-1.2.0-x64.exe`
   - 一键向导安装，自动部署 `MHBOX.exe`、`sing-box.exe`、`wintun.dll` 及中国大陆规则集（`.srs`），并在桌面自动创建 **MHBOX** 快捷方式。
   - 默认安装至当前用户目录，无需管理员权限即可读写配置；如需开启 **虚拟网卡 (TUN)** 模式，可在软件内一键 UAC 提权重启。
 - **Android (arm64-v8a, Android 10+)**：`MHBOX-android-arm64.apk`
@@ -19,7 +19,8 @@
 
 ## 核心特性
 
-- **多协议支持**：VLESS（含 Reality / XTLS Vision）、VMess、Trojan、Shadowsocks（SIP002 & Legacy）、Hysteria2（`hysteria2://` / `hy2://`）及 Base64 批量订阅。
+- **多协议与链式代理**：VLESS（含 Reality / XTLS Vision）、VMess、Trojan、Shadowsocks（SIP002 & Legacy）、Hysteria2（`hysteria2://` / `hy2://`）及 Base64 批量订阅；支持最多 4 跳链式前置中转代理（`detour`，带环路检测）。
+- **Shadowrocket 蓝白视觉**：Windows 端基于 **GDI+** 全矢量抗锯齿重绘，Android 端配备圆角彩色图标块与纯白导航栏；支持点击节点延迟单独刷新测速。
 - **类 Shadowrocket 极简路由**：全局路由支持「配置 / 代理 / 直连」三模式切换；Windows 端独立开关 **虚拟网卡 (TUN)**（支持 Mixed / System / gVisor 三种协议栈）。
 - **国内外精准分流**：内置 `geosite-private.srs`、`geosite-cn.srs`、`geoip-cn.srs` 官方规则集与阿里 DNS (`223.5.5.5`) / 远端 DoH 双分流，支持在「配置」页在线更新规则集与管理自定义规则。
 - **实用桌面集成**：单实例唤醒、Win11 深色标题栏与圆角、系统托盘动态右键菜单、开机自启（静默托盘）、快捷键 `Ctrl+F` / `Esc` / `Ctrl+V`、PowerShell 终端代理命令一键复制、Win32 Job Object 防止孤儿进程。
@@ -38,7 +39,7 @@ cmake -S win32_native -B win32_native/build -G "Visual Studio 17 2022" -A x64
 cmake --build win32_native/build --config Release --parallel
 ```
 
-使用 Inno Setup 6 编译 [`win32_native/installer/MHBOX.iss`](win32_native/installer/MHBOX.iss) 即可生成 `dist/MHBOX-Setup-1.1.2-x64.exe`。
+使用 Inno Setup 6 编译 [`win32_native/installer/MHBOX.iss`](win32_native/installer/MHBOX.iss) 即可生成 `dist/MHBOX-Setup-1.2.0-x64.exe`。
 
 ### 2. Android 客户端
 

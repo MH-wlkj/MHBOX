@@ -40,6 +40,7 @@ set(COMMON_SYS_LIBS
     ws2_32
     shlwapi
     gdi32
+    gdiplus
     user32
 )
 

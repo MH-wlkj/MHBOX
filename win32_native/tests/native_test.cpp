@@ -236,6 +236,22 @@ int main() {
         verifyWithSingBox(grpcCfg.dump(2), "Check VLESS gRPC ALPN h2");
     }
 
+    // 验证两跳链式代理与环路保护
+    if (nVless.has_value() && nTrojan.has_value() && nHy2.has_value()) {
+        ProxyNode h0 = *nVless; h0.id = "hop0"; h0.detourNodeId = "";
+        ProxyNode h1 = *nTrojan; h1.id = "hop1"; h1.detourNodeId = "hop0";
+        ProxyNode h2 = *nHy2; h2.id = "hop2"; h2.detourNodeId = "hop1";
+        std::vector<ProxyNode> chainNodes = {h0, h1, h2};
+        AppSettings ps; ps.routingMode = GlobalRoutingMode::Proxy;
+        auto chainCfg = SingBoxConfigBuilder::build(&h2, ps, rules, nullptr, "", &chainNodes);
+        const auto& obs = chainCfg.at("outbounds").asArray();
+        check(obs.size() == 4 && obs[0].at("tag").asString() == "chain_0" &&
+              obs[1].at("detour").asString() == "chain_0" &&
+              obs[2].at("detour").asString() == "chain_1",
+              "Chain 2-hop outbound detour order");
+        verifyWithSingBox(chainCfg.dump(2), "Check Chain 2-hop");
+    }
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
 }

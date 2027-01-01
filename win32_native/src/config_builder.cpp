@@ -1,5 +1,7 @@
 #include "config_builder.h"
 
+#include <set>
+
 namespace mhbox {
 
 namespace {
@@ -127,12 +129,19 @@ JsonValue buildTransport(const JsonValue& p, const std::string& typeOverride = "
     return JsonValue(nullptr);
 }
 
-JsonValue buildProxyOutbound(const ProxyNode& node) {
+JsonValue buildProxyOutbound(
+    const ProxyNode& node,
+    const std::string& tag = "proxy",
+    const std::string& detourTag = ""
+) {
     const JsonValue& p = node.params;
     JsonValue out = JsonValue::makeObject();
-    out["tag"] = "proxy";
+    out["tag"] = tag;
     out["server"] = node.server;
     out["server_port"] = node.port;
+    if (!detourTag.empty()) {
+        out["detour"] = detourTag;
+    }
 
     switch (node.protocol) {
     case ProxyProtocol::Vless: {
@@ -244,6 +253,34 @@ void appendUserRouteRules(JsonValue& routeRules, const std::vector<RoutingRule>&
     }
 }
 
+std::vector<const ProxyNode*> resolveDetourChain(
+    const ProxyNode& selected,
+    const std::vector<ProxyNode>* allNodes
+) {
+    std::vector<const ProxyNode*> chain;
+    chain.push_back(&selected);
+    if (!allNodes || allNodes->empty()) return chain;
+
+    std::set<std::string> visited;
+    visited.insert(selected.id);
+    std::string curDetour = trimAscii(selected.detourNodeId);
+    while (!curDetour.empty() && chain.size() < 5) {
+        if (visited.count(curDetour)) break;
+        const ProxyNode* prev = nullptr;
+        for (const auto& n : *allNodes) {
+            if (n.id == curDetour) {
+                prev = &n;
+                break;
+            }
+        }
+        if (!prev) break;
+        visited.insert(prev->id);
+        chain.insert(chain.begin(), prev);
+        curDetour = trimAscii(prev->detourNodeId);
+    }
+    return chain;
+}
+
 } // namespace
 
 JsonValue SingBoxConfigBuilder::build(
@@ -251,7 +288,8 @@ JsonValue SingBoxConfigBuilder::build(
     const AppSettings& settings,
     const std::vector<RoutingRule>& rules,
     const RuleSetPaths* ruleSetPaths,
-    const std::string& logFilePath
+    const std::string& logFilePath,
+    const std::vector<ProxyNode>* allNodes
 ) {
     bool isTun = settings.tunMode;
     bool enableRuleRouting = (settings.routingMode == GlobalRoutingMode::Config);
@@ -322,7 +360,13 @@ JsonValue SingBoxConfigBuilder::build(
 
     JsonValue outbounds = JsonValue::makeArray();
     if (useProxyOutbound) {
-        outbounds.push_back(buildProxyOutbound(*selectedNode));
+        auto chain = resolveDetourChain(*selectedNode, allNodes);
+        for (size_t i = 0; i + 1 < chain.size(); ++i) {
+            std::string prevTag = (i > 0) ? ("chain_" + std::to_string(i - 1)) : "";
+            outbounds.push_back(buildProxyOutbound(*chain[i], "chain_" + std::to_string(i), prevTag));
+        }
+        std::string lastDetour = (chain.size() > 1) ? ("chain_" + std::to_string(chain.size() - 2)) : "";
+        outbounds.push_back(buildProxyOutbound(*selectedNode, "proxy", lastDetour));
     }
     {
         JsonValue direct = JsonValue::makeObject();
@@ -416,9 +460,10 @@ std::string SingBoxConfigBuilder::buildJson(
     const AppSettings& settings,
     const std::vector<RoutingRule>& rules,
     const RuleSetPaths* ruleSetPaths,
-    const std::string& logFilePath
+    const std::string& logFilePath,
+    const std::vector<ProxyNode>* allNodes
 ) {
-    return build(selectedNode, settings, rules, ruleSetPaths, logFilePath).dump(2);
+    return build(selectedNode, settings, rules, ruleSetPaths, logFilePath, allNodes).dump(2);
 }
 
 } // namespace mhbox

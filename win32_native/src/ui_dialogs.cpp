@@ -20,6 +20,7 @@ constexpr int ID_CANCEL = 2;
 constexpr int ID_COPY = 100;
 constexpr int ID_RENAME = 101;
 constexpr int ID_DELETE = 102;
+constexpr int ID_SAVE_DETOUR = 103;
 
 void ensureDialogClass() {
     static bool registered = false;
@@ -505,11 +506,16 @@ void showTextPreview(HWND owner, const std::wstring& title, const std::wstring& 
     DeleteObject(uiFont);
 }
 
-NodeDetailAction showNodeDetail(HWND owner, const ProxyNode& node) {
+NodeDetailAction showNodeDetail(
+    HWND owner,
+    const ProxyNode& node,
+    const std::vector<std::pair<std::string, std::wstring>>& detourCandidates,
+    std::string& inOutDetourId
+) {
     UINT dpi = owner ? GetDpiForWindow(owner) : 96;
     if (dpi == 0) dpi = 96;
     ModalCtx ctx;
-    HWND dlg = createModalWindow(owner, L"节点详情", 400, 268, &ctx);
+    HWND dlg = createModalWindow(owner, L"节点详情与链式代理", 430, 326, &ctx);
     HFONT font = makeUiFont(owner);
     HFONT mono = makeUiFont(owner, 11, true);
 
@@ -524,18 +530,44 @@ NodeDetailAction showNodeDetail(HWND owner, const ProxyNode& node) {
         info += L"\r\n链接:\r\n" + utf8ToWide(node.rawUri);
     }
 
-    makeEdit(dlg, mono, info, 16, 14, 368, 184, dpi,
+    makeEdit(dlg, mono, info, 16, 14, 398, 178, dpi,
              ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL);
-    makeButton(dlg, font, L"复制链接", ID_COPY, 16, 214, 84, 32, dpi);
-    makeButton(dlg, font, L"重命名", ID_RENAME, 108, 214, 84, 32, dpi);
-    makeButton(dlg, font, L"删除节点", ID_DELETE, 200, 214, 84, 32, dpi);
-    makeButton(dlg, font, L"关闭", ID_CANCEL, 300, 214, 84, 32, dpi, BS_DEFPUSHBUTTON);
+
+    // 链式代理前置节点下拉选择
+    makeLabel(dlg, font, L"代理通过（链式前置）:", 16, 206, 150, 22, dpi);
+    std::vector<std::wstring> cbItems;
+    cbItems.push_back(L"无（直连连接）");
+    int selectedIdx = 0;
+    for (size_t i = 0; i < detourCandidates.size(); ++i) {
+        cbItems.push_back(detourCandidates[i].second);
+        if (!inOutDetourId.empty() && detourCandidates[i].first == inOutDetourId) {
+            selectedIdx = static_cast<int>(i) + 1;
+        }
+    }
+    HWND cbDetour = makeCombo(dlg, font, cbItems, selectedIdx, 168, 202, 246, 220, dpi);
+    makeLabel(dlg, font, L"选择前置节点后流量将按 本机 → 前置 → 当前节点 依次中转", 16, 234, 398, 20, dpi);
+
+    makeButton(dlg, font, L"复制链接", ID_COPY, 16, 270, 74, 32, dpi);
+    makeButton(dlg, font, L"重命名", ID_RENAME, 96, 270, 68, 32, dpi);
+    makeButton(dlg, font, L"删除", ID_DELETE, 170, 270, 64, 32, dpi);
+    makeButton(dlg, font, L"取消", ID_CANCEL, 248, 270, 74, 32, dpi);
+    makeButton(dlg, font, L"保存链路", ID_SAVE_DETOUR, 330, 270, 84, 32, dpi, BS_DEFPUSHBUTTON);
 
     ctx.onCommand = [&](int id) {
         if (id == ID_COPY) ctx.result = static_cast<int>(NodeDetailAction::CopyUri);
         else if (id == ID_RENAME) ctx.result = static_cast<int>(NodeDetailAction::Rename);
         else if (id == ID_DELETE) ctx.result = static_cast<int>(NodeDetailAction::Delete);
-        else ctx.result = static_cast<int>(NodeDetailAction::Cancel);
+        else if (id == ID_SAVE_DETOUR || id == ID_OK) {
+            int cur = static_cast<int>(SendMessageW(cbDetour, CB_GETCURSEL, 0, 0));
+            if (cur <= 0 || cur > static_cast<int>(detourCandidates.size())) {
+                inOutDetourId.clear();
+            } else {
+                inOutDetourId = detourCandidates[static_cast<size_t>(cur - 1)].first;
+            }
+            ctx.result = static_cast<int>(NodeDetailAction::SaveDetour);
+        } else {
+            ctx.result = static_cast<int>(NodeDetailAction::Cancel);
+        }
         ctx.done = true;
     };
     int r = runModalLoop(owner, dlg, ctx);

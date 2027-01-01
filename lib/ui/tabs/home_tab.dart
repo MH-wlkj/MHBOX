@@ -9,6 +9,7 @@ import '../../models/proxy_node.dart';
 import '../../services/traffic_monitor.dart';
 import '../../services/windows_startup.dart';
 import '../../state/app_controller.dart';
+import '../widgets/ios_icon_badge.dart';
 
 /// 首页：类 Shadowrocket 极简控制面板与分组节点列表。
 class HomeTab extends StatefulWidget {
@@ -429,101 +430,230 @@ class _HomeTabState extends State<HomeTab> {
     _disposeLater([nameCtrl, serverCtrl, portCtrl, authCtrl, sniCtrl]);
   }
 
-  Future<void> _showNodeDetailSheet(ProxyNode node) async {
-    final nameCtrl = TextEditingController(text: node.name);
+  Future<void> _showNodeDetailSheet(ProxyNode initialNode) async {
+    final c = widget.controller;
+    final nameCtrl = TextEditingController(text: initialNode.name);
+    var currentDetourId = initialNode.detourNodeId;
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (ctx) {
-        return Padding(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            0,
-            16,
-            MediaQuery.of(ctx).viewInsets.bottom + 16,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  _ProtocolBadge(protocol: node.protocol),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      node.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final liveNode = c.findNodeById(initialNode.id) ?? initialNode;
+          final detourNode = c.findNodeById(currentDetourId);
+          final candidates = c.nodes
+              .where((cand) =>
+                  cand.id != liveNode.id &&
+                  !c.wouldCreateDetourCycle(liveNode.id, cand.id))
+              .toList();
+
+          Future<void> pickDetour() async {
+            final chosen = await showModalBottomSheet<String?>(
+              context: ctx,
+              showDragHandle: true,
+              builder: (pickerCtx) => SafeArea(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        '代理通过（链式前置节点）',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: [
+                          ListTile(
+                            leading: const IosIconBadge(
+                              icon: CupertinoIcons.bolt_fill,
+                              color: Color(0xFF8E8E93),
+                              size: 26,
+                              iconSize: 14,
+                            ),
+                            title: const Text('无（直连连接）'),
+                            trailing: currentDetourId == null
+                                ? const Icon(Icons.check,
+                                    color: Color(0xFF007AFF))
+                                : null,
+                            onTap: () => Navigator.pop(pickerCtx, ''),
+                          ),
+                          for (final cand in candidates)
+                            ListTile(
+                              leading: _ProtocolBadge(protocol: cand.protocol),
+                              title: Text(
+                                cand.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(
+                                '${cand.server}:${cand.port}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              trailing: currentDetourId == cand.id
+                                  ? const Icon(Icons.check,
+                                      color: Color(0xFF007AFF))
+                                  : null,
+                              onTap: () => Navigator.pop(pickerCtx, cand.id),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                ),
+              ),
+            );
+            if (chosen == null) return;
+            setModalState(() => currentDetourId = chosen.isEmpty ? null : chosen);
+          }
+
+          final previewChain = currentDetourId == null
+              ? '本机 → ${liveNode.name}'
+              : '本机 → ${c.formatNodeChainLabel(liveNode.copyWith(detourNodeId: currentDetourId))}';
+
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              0,
+              16,
+              MediaQuery.of(ctx).viewInsets.bottom + 18,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    _ProtocolBadge(protocol: liveNode.protocol),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        liveNode.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${liveNode.server}:${liveNode.port}',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                   ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '${node.server}:${node.port}',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: '修改节点备注',
-                  isDense: true,
-                  border: OutlineInputBorder(),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '修改节点备注',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  if (node.rawUri.isNotEmpty)
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: node.rawUri));
+                const SizedBox(height: 12),
+                Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF2F2F7),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: ListTile(
+                    dense: true,
+                    leading: const IosIconBadge(
+                      icon: CupertinoIcons.link,
+                      color: Color(0xFF5856D6),
+                      size: 26,
+                      iconSize: 14,
+                    ),
+                    title: const Text('代理通过（链式前置）'),
+                    subtitle: Text(
+                      detourNode != null ? previewChain : '无（直连连接）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: detourNode != null
+                            ? const Color(0xFF5856D6)
+                            : const Color(0xFF8E8E93),
+                      ),
+                    ),
+                    trailing: const Icon(
+                      CupertinoIcons.chevron_right,
+                      size: 15,
+                      color: Color(0xFF8E8E93),
+                    ),
+                    onTap: candidates.isEmpty ? null : pickDetour,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    if (liveNode.rawUri.isNotEmpty)
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Clipboard.setData(
+                            ClipboardData(text: liveNode.rawUri),
+                          );
+                          Navigator.pop(ctx);
+                          _showMessage('已复制节点链接');
+                        },
+                        icon: const Icon(Icons.copy, size: 15),
+                        label: const Text('复制'),
+                      ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () async {
                         Navigator.pop(ctx);
-                        _showMessage('已复制节点链接');
+                        await c.deleteNode(liveNode.id);
+                        _showMessage('已删除节点');
                       },
-                      icon: const Icon(Icons.copy, size: 16),
-                      label: const Text('复制链接'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFFFF3B30),
+                      ),
+                      child: const Text('删除'),
                     ),
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () async {
-                      Navigator.pop(ctx);
-                      await widget.controller.deleteNode(node.id);
-                      _showMessage('已删除节点');
-                    },
-                    style: TextButton.styleFrom(
-                      foregroundColor: const Color(0xFFFF3B30),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () async {
+                        final trimmed = nameCtrl.text.trim();
+                        final detourChanged =
+                            currentDetourId != liveNode.detourNodeId;
+                        Navigator.pop(ctx);
+                        if (trimmed.isNotEmpty && trimmed != liveNode.name) {
+                          await c.updateNode(liveNode.copyWith(name: trimmed));
+                        }
+                        if (detourChanged) {
+                          await c.setNodeDetour(liveNode.id, currentDetourId);
+                          _showMessage(
+                            currentDetourId == null
+                                ? '已取消链式前置代理'
+                                : '已保存链式代理链路',
+                          );
+                        }
+                      },
+                      child: const Text('保存'),
                     ),
-                    child: const Text('删除'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: () async {
-                      final trimmed = nameCtrl.text.trim();
-                      Navigator.pop(ctx);
-                      if (trimmed.isNotEmpty && trimmed != node.name) {
-                        await widget.controller
-                            .updateNode(node.copyWith(name: trimmed));
-                      }
-                    },
-                    child: const Text('保存'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
-      },
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
     _disposeLater([nameCtrl]);
   }
@@ -613,6 +743,13 @@ class _HomeTabState extends State<HomeTab> {
         autofocus: true,
         child: Scaffold(
           appBar: AppBar(
+            leading: !_showSearch && Platform.isAndroid
+                ? IconButton(
+                    tooltip: '扫描二维码',
+                    onPressed: () => _scanQr(fromGallery: false),
+                    icon: const Icon(CupertinoIcons.qrcode_viewfinder),
+                  )
+                : null,
             title: _showSearch
                 ? TextField(
                     controller: _searchCtrl,
@@ -632,19 +769,27 @@ class _HomeTabState extends State<HomeTab> {
                     ),
                     onChanged: (v) => setState(() => _searchQuery = v),
                   )
-                : const Text('MHBOX'),
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!Platform.isAndroid) ...[
+                        const IosIconBadge(
+                          icon: CupertinoIcons.paperplane_fill,
+                          color: Color(0xFF007AFF),
+                          size: 26,
+                          iconSize: 15,
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      const Text('MHBOX'),
+                    ],
+                  ),
             actions: [
               if (!_showSearch && c.nodes.isNotEmpty)
                 IconButton(
                   tooltip: '搜索节点 (Ctrl+F)',
                   onPressed: _openSearch,
                   icon: const Icon(CupertinoIcons.search),
-                ),
-              if (Platform.isAndroid)
-                IconButton(
-                  tooltip: '扫描二维码',
-                  onPressed: () => _scanQr(fromGallery: false),
-                  icon: const Icon(CupertinoIcons.qrcode_viewfinder),
                 ),
               IconButton(
                 tooltip: '从剪贴板导入 (Ctrl+V)',
@@ -690,7 +835,7 @@ class _HomeTabState extends State<HomeTab> {
             ],
           ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
         children: [
           if (c.availableUpdate != null) ...[
             _buildUpdateBanner(c, theme),
@@ -889,8 +1034,6 @@ class _HomeTabState extends State<HomeTab> {
     bool isDark,
   ) {
     final selected = c.selectedNode;
-    final statusColor =
-        c.isConnected ? const Color(0xFF34C759) : const Color(0xFF8E8E93);
     final statusText = c.isBusy
         ? (c.isConnected ? '正在断开...' : '正在连接...')
         : (c.isConnected ? '已连接' : '未连接');
@@ -908,15 +1051,15 @@ class _HomeTabState extends State<HomeTab> {
               children: [
                 Row(
                   children: [
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        color: statusColor,
-                        shape: BoxShape.circle,
-                      ),
+                    IosIconBadge(
+                      icon: CupertinoIcons.paperplane_fill,
+                      color: c.isConnected
+                          ? const Color(0xFF34C759)
+                          : const Color(0xFF007AFF),
+                      size: 36,
+                      iconSize: 19,
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -959,7 +1102,9 @@ class _HomeTabState extends State<HomeTab> {
                           Text(
                             c.settings.routingMode == GlobalRoutingMode.direct
                                 ? '直连模式（不经过节点）'
-                                : (selected?.name ?? '尚未选择节点'),
+                                : (selected != null
+                                    ? c.formatNodeChainLabel(selected)
+                                    : '尚未选择节点'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -1070,12 +1215,11 @@ class _HomeTabState extends State<HomeTab> {
               ],
             ),
           ),
-          Divider(height: 0.5, indent: 14, color: theme.dividerColor),
+          Divider(height: 0.5, indent: 56, color: theme.dividerColor),
           ListTile(
             dense: true,
-            leading: const Icon(
-              CupertinoIcons.arrow_branch,
-              size: 19,
+            leading: const IosIconBadge(
+              icon: CupertinoIcons.arrow_branch,
               color: Color(0xFF007AFF),
             ),
             title: const Text('全局路由', style: TextStyle(fontSize: 15)),
@@ -1100,17 +1244,16 @@ class _HomeTabState extends State<HomeTab> {
             onTap: _pickRoutingMode,
           ),
           if (Platform.isWindows) ...[
-            Divider(height: 0.5, indent: 14, color: theme.dividerColor),
+            Divider(height: 0.5, indent: 56, color: theme.dividerColor),
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 6, 10, 6),
+              padding: const EdgeInsets.fromLTRB(16, 8, 10, 8),
               child: Row(
                 children: [
-                  const Icon(
-                    CupertinoIcons.shield_lefthalf_fill,
-                    size: 19,
+                  const IosIconBadge(
+                    icon: CupertinoIcons.shield_lefthalf_fill,
                     color: Color(0xFF5856D6),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 14),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1152,12 +1295,11 @@ class _HomeTabState extends State<HomeTab> {
               ),
             ),
           ],
-          Divider(height: 0.5, indent: 14, color: theme.dividerColor),
+          Divider(height: 0.5, indent: 56, color: theme.dividerColor),
           ListTile(
             dense: true,
-            leading: const Icon(
-              CupertinoIcons.speedometer,
-              size: 19,
+            leading: const IosIconBadge(
+              icon: CupertinoIcons.speedometer,
               color: Color(0xFF34C759),
             ),
             title: const Text('连通性测试', style: TextStyle(fontSize: 15)),
@@ -1305,17 +1447,19 @@ class _HomeTabState extends State<HomeTab> {
   }
 
   Widget _buildNodeRow(ProxyNode node, bool isSelected, ThemeData theme) {
+    final c = widget.controller;
     final latency = node.latencyMs;
+    final isPinging = c.testingNodeIds.contains(node.id);
+    final detourNode = c.findNodeById(node.detourNodeId);
     final latencyColor = _latencyColor(latency);
-    final latencyText = latency == null
-        ? ''
-        : (latency < 0 ? '超时' : '${latency}ms');
+    final latencyText =
+        latency == null ? '测速' : (latency < 0 ? '超时' : '${latency}ms');
 
     return InkWell(
       borderRadius: BorderRadius.circular(12),
-      onTap: () => widget.controller.selectNode(node.id),
+      onTap: () => c.selectNode(node.id),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
         child: Row(
           children: [
             Container(
@@ -1338,7 +1482,7 @@ class _HomeTabState extends State<HomeTab> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 14,
+                      fontSize: 14.5,
                       fontWeight:
                           isSelected ? FontWeight.w600 : FontWeight.w400,
                     ),
@@ -1354,35 +1498,83 @@ class _HomeTabState extends State<HomeTab> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: 11.5,
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ),
                     ],
                   ),
+                  if (detourNode != null) ...[
+                    const SizedBox(height: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF5856D6).withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            CupertinoIcons.link,
+                            size: 10,
+                            color: Color(0xFF5856D6),
+                          ),
+                          const SizedBox(width: 3),
+                          Flexible(
+                            child: Text(
+                              '经由: ${detourNode.name}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF5856D6),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
-            if (latencyText.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: Text(
-                  latencyText,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: latencyColor,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
+            // 独立可点击延迟热区：点击单独测速该节点，不误触切换
+            InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: isPinging ? null : () => c.testSingleNode(node.id),
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 50, minHeight: 30),
+                alignment: Alignment.centerRight,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: isPinging
+                    ? const CupertinoActivityIndicator(radius: 6.5)
+                    : Text(
+                        latencyText,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: latency == null
+                              ? FontWeight.w500
+                              : FontWeight.w600,
+                          color: latencyColor ??
+                              theme.colorScheme.onSurfaceVariant
+                                  .withValues(alpha: 0.7),
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
               ),
+            ),
             IconButton(
               visualDensity: VisualDensity.compact,
-              tooltip: '节点详情',
+              tooltip: '节点详情与链式代理',
               icon: const Icon(
                 CupertinoIcons.info_circle,
-                size: 18,
+                size: 19,
                 color: Color(0xFF007AFF),
               ),
               onPressed: () => _showNodeDetailSheet(node),

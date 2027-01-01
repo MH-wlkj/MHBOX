@@ -34,6 +34,7 @@ constexpr UINT WM_APP_CONNECT_DONE = WM_APP + 11;
 constexpr UINT WM_APP_UPDATE_CHECKED = WM_APP + 12;
 constexpr UINT WM_APP_UPDATE_PROGRESS = WM_APP + 13;
 constexpr UINT WM_APP_UPDATE_DOWNLOADED = WM_APP + 14;
+constexpr UINT WM_APP_SINGLE_PING_DONE = WM_APP + 15;
 
 struct HitRegion {
     RECT rect{};
@@ -74,6 +75,11 @@ private:
     void refreshTheme();
     void persistState();
     const ProxyNode* selectedNode() const;
+    const ProxyNode* findNodeById(const std::string& id) const;
+    bool wouldCreateDetourCycle(const std::string& nodeId, const std::string& candidateDetourId) const;
+    bool isNodeInSelectedChain(const std::string& nodeId) const;
+    void clearDanglingDetours(const std::set<std::string>& removedIds);
+    std::wstring formatNodeChainLabel(const ProxyNode& node) const;
     std::string buildCurrentConfigJson() const;
 
     void showToast(const std::wstring& msg);
@@ -90,6 +96,7 @@ private:
     void setTunMode(bool enabled);
     void promptAdminRelaunch(bool enableTun, bool cleanupOnly = false);
     void testAllNodesAsync();
+    void testSingleNodeAsync(const std::string& nodeId);
     void sortNodesByLatency();
     void testRealDelayAsync();
     void importClipboard();
@@ -172,6 +179,7 @@ private:
     AppState state_;
     std::set<std::string> collapsedGroups_;
     std::set<std::string> refreshingGroups_;
+    std::set<std::string> testingNodeIds_;
     std::deque<std::string> logs_;
     std::vector<HitRegion> hits_;
 

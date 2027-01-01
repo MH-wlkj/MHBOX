@@ -3,6 +3,8 @@
 #include <windows.h>
 
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "models.h"
 
@@ -56,12 +58,15 @@ enum class NodeDetailAction {
     Cancel,
     CopyUri,
     Rename,
-    Delete
+    Delete,
+    SaveDetour
 };
 
 NodeDetailAction showNodeDetail(
     HWND owner,
-    const ProxyNode& node
+    const ProxyNode& node,
+    const std::vector<std::pair<std::string, std::wstring>>& detourCandidates,
+    std::string& inOutDetourId
 );
 
 } // namespace UiDialogs

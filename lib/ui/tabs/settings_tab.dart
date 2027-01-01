@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/app_settings.dart';
 import '../../services/windows_startup.dart';
 import '../../state/app_controller.dart';
+import '../widgets/ios_icon_badge.dart';
 
 /// 设置页：端口、系统代理开关、测速 URL、外观主题及内核信息。
 class SettingsTab extends StatelessWidget {
@@ -203,12 +204,16 @@ class SettingsTab extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
         children: [
           _sectionTitle(theme, '代理与端口'),
           _card(theme, [
             ListTile(
               dense: true,
+              leading: const IosIconBadge(
+                icon: CupertinoIcons.antenna_radiowaves_left_right,
+                color: Color(0xFF007AFF),
+              ),
               title: const Text('本地混合代理端口'),
               trailing: Text(
                 '${s.mixedPort}',
@@ -235,6 +240,10 @@ class SettingsTab extends StatelessWidget {
             _divider(theme),
             ListTile(
               dense: true,
+              leading: const IosIconBadge(
+                icon: CupertinoIcons.chevron_left_slash_chevron_right,
+                color: Color(0xFF32ADE6),
+              ),
               title: const Text('Clash API 端口'),
               trailing: Text(
                 '${s.clashApiPort}',
@@ -458,6 +467,10 @@ class SettingsTab extends StatelessWidget {
             _card(theme, const [
               ListTile(
                 dense: true,
+                leading: IosIconBadge(
+                  icon: CupertinoIcons.shield_lefthalf_fill,
+                  color: Color(0xFF5856D6),
+                ),
                 title: Text('运行模式'),
                 subtitle: Text('Android VpnService (hev-socks5-tunnel + sing-box)'),
               ),
@@ -468,6 +481,10 @@ class SettingsTab extends StatelessWidget {
           _card(theme, [
             ListTile(
               dense: true,
+              leading: const IosIconBadge(
+                icon: CupertinoIcons.speedometer,
+                color: Color(0xFF34C759),
+              ),
               title: const Text('真连接测试 URL'),
               subtitle: Text(
                 s.testUrl,
@@ -490,6 +507,10 @@ class SettingsTab extends StatelessWidget {
             _divider(theme),
             ListTile(
               dense: true,
+              leading: const IosIconBadge(
+                icon: CupertinoIcons.paintbrush_fill,
+                color: Color(0xFF5856D6),
+              ),
               title: const Text('外观主题'),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -510,16 +531,24 @@ class SettingsTab extends StatelessWidget {
             ),
           ]),
           const SizedBox(height: 16),
-          _sectionTitle(theme, '内核信息'),
+          _sectionTitle(theme, '内核与更新'),
           _card(theme, [
             ListTile(
               dense: true,
+              leading: const IosIconBadge(
+                icon: CupertinoIcons.gear_alt_fill,
+                color: Color(0xFF8E8E93),
+              ),
               title: const Text('sing-box 版本'),
               subtitle: Text(controller.coreVersion),
             ),
             _divider(theme),
             ListTile(
               dense: true,
+              leading: const IosIconBadge(
+                icon: CupertinoIcons.folder_fill,
+                color: Color(0xFF007AFF),
+              ),
               title: const Text('内核路径'),
               subtitle: Text(
                 controller.corePath ?? '未检测到 sing-box 内核',
@@ -529,6 +558,10 @@ class SettingsTab extends StatelessWidget {
             _divider(theme),
             ListTile(
               dense: true,
+              leading: const IosIconBadge(
+                icon: CupertinoIcons.globe,
+                color: Color(0xFF34C759),
+              ),
               title: const Text('中国大陆规则集'),
               subtitle: Text(
                 controller.ruleSetPaths.isReady
@@ -544,6 +577,10 @@ class SettingsTab extends StatelessWidget {
             _divider(theme),
             SwitchListTile.adaptive(
               dense: true,
+              secondary: const IosIconBadge(
+                icon: CupertinoIcons.doc_text_fill,
+                color: Color(0xFFFF9500),
+              ),
               title: const Text('详细内核日志 (Info)'),
               subtitle: const Text('仅排错时开启，关闭可显著降低 CPU 与内存占用'),
               value: s.verboseLog,
@@ -554,6 +591,10 @@ class SettingsTab extends StatelessWidget {
               _divider(theme),
               ListTile(
                 dense: true,
+                leading: const IosIconBadge(
+                  icon: CupertinoIcons.arrow_up_circle_fill,
+                  color: Color(0xFF007AFF),
+                ),
                 title: const Text('检查更新'),
                 subtitle: Text(
                   controller.isDownloadingUpdate
@@ -636,6 +677,10 @@ class SettingsTab extends StatelessWidget {
             _divider(theme),
             ListTile(
               dense: true,
+              leading: const IosIconBadge(
+                icon: CupertinoIcons.paperplane_fill,
+                color: Color(0xFF007AFF),
+              ),
               title: const Text('关于 MHBOX'),
               subtitle: Text(
                 'Flutter + sing-box 类 Shadowrocket 极简客户端 v${controller.appVersion}',

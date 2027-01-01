@@ -360,6 +360,7 @@ struct ProxyNode {
     std::string rawUri;
     JsonValue params = JsonValue::makeObject();
     std::optional<int> latencyMs;
+    std::string detourNodeId;
     std::string createdAt;
 
     JsonValue toJson() const {
@@ -376,6 +377,11 @@ struct ProxyNode {
             j["latencyMs"] = *latencyMs;
         } else {
             j["latencyMs"] = nullptr;
+        }
+        if (detourNodeId.empty()) {
+            j["detourNodeId"] = nullptr;
+        } else {
+            j["detourNodeId"] = detourNodeId;
         }
         j["createdAt"] = createdAt.empty() ? nowIso8601() : createdAt;
         return j;
@@ -395,6 +401,9 @@ struct ProxyNode {
         }
         if (j.at("latencyMs").isNumber()) {
             n.latencyMs = j.at("latencyMs").asInt();
+        }
+        if (j.at("detourNodeId").isString()) {
+            n.detourNodeId = trimAscii(j.at("detourNodeId").asString());
         }
         n.createdAt = j.at("createdAt").asString(nowIso8601());
         return n;
@@ -477,7 +486,7 @@ struct AppSettings {
     bool autoConnectOnStartup = false;
     bool launchAtStartup = false;
     std::string testUrl = "http://cp.cloudflare.com/generate_204";
-    AppThemeMode themeMode = AppThemeMode::System;
+    AppThemeMode themeMode = AppThemeMode::Light;
     TunStack tunStack = TunStack::Mixed;
     bool tunStrictRoute = true;
     int tunMtu = 9000;
@@ -520,7 +529,7 @@ struct AppSettings {
         s.autoConnectOnStartup = j.has("autoConnectOnStartup") ? j.at("autoConnectOnStartup").asBool(false) : false;
         s.launchAtStartup = j.has("launchAtStartup") ? j.at("launchAtStartup").asBool(false) : false;
         s.testUrl = j.at("testUrl").asString("http://cp.cloudflare.com/generate_204");
-        s.themeMode = themeModeFromName(j.at("themeMode").asString("system"));
+        s.themeMode = themeModeFromName(j.at("themeMode").asString("light"));
         s.tunStack = tunStackFromName(j.at("tunStack").asString("mixed"));
         s.tunStrictRoute = j.has("tunStrictRoute") ? j.at("tunStrictRoute").asBool(true) : true;
         s.tunMtu = j.at("tunMtu").asInt(9000);

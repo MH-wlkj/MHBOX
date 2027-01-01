@@ -63,6 +63,7 @@ class ProxyNode {
     this.rawUri = '',
     this.params = const {},
     this.latencyMs,
+    this.detourNodeId,
     required this.createdAt,
   });
 
@@ -77,6 +78,9 @@ class ProxyNode {
 
   /// 延迟（毫秒）：null 表示未测，-1 表示超时/失败，>=0 表示可用。
   final int? latencyMs;
+
+  /// 链式代理前置节点 ID（null 表示直连节点服务器）。
+  final String? detourNodeId;
   final DateTime createdAt;
 
   ProxyNode copyWith({
@@ -90,6 +94,8 @@ class ProxyNode {
     Map<String, dynamic>? params,
     int? latencyMs,
     bool clearLatency = false,
+    String? detourNodeId,
+    bool clearDetour = false,
     DateTime? createdAt,
   }) {
     return ProxyNode(
@@ -102,6 +108,7 @@ class ProxyNode {
       rawUri: rawUri ?? this.rawUri,
       params: params ?? this.params,
       latencyMs: clearLatency ? null : (latencyMs ?? this.latencyMs),
+      detourNodeId: clearDetour ? null : (detourNodeId ?? this.detourNodeId),
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -117,11 +124,13 @@ class ProxyNode {
       'rawUri': rawUri,
       'params': params,
       'latencyMs': latencyMs,
+      'detourNodeId': detourNodeId,
       'createdAt': createdAt.toIso8601String(),
     };
   }
 
   factory ProxyNode.fromJson(Map<String, dynamic> json) {
+    final rawDetour = (json['detourNodeId'] as String?)?.trim();
     return ProxyNode(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? '未命名节点',
@@ -132,6 +141,8 @@ class ProxyNode {
       rawUri: json['rawUri'] as String? ?? '',
       params: Map<String, dynamic>.from(json['params'] as Map? ?? const {}),
       latencyMs: (json['latencyMs'] as num?)?.toInt(),
+      detourNodeId:
+          (rawDetour != null && rawDetour.isNotEmpty) ? rawDetour : null,
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
           DateTime.now(),
     );

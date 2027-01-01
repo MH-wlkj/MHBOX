@@ -47,7 +47,7 @@ class DataTab extends StatelessWidget {
                   IconButton(
                     tooltip: '清空日志',
                     onPressed: logs.isEmpty ? null : controller.clearLogs,
-                    icon: const Icon(CupertinoIcons.trash),
+                    icon: const Icon(CupertinoIcons.trash, color: Color(0xFFFF3B30)),
                   ),
                 ],
               );
@@ -57,7 +57,7 @@ class DataTab extends StatelessWidget {
         ],
       ),
       body: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -219,8 +219,17 @@ class _StatCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(icon, size: 15, color: color),
-              const SizedBox(width: 6),
+              Container(
+                width: 24,
+                height: 24,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Icon(icon, size: 13.5, color: color),
+              ),
+              const SizedBox(width: 8),
               Text(
                 title,
                 style: TextStyle(
@@ -230,7 +239,7 @@ class _StatCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Text(
             value,
             maxLines: 1,

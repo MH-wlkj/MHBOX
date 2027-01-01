@@ -336,6 +336,42 @@ void main() {
       }
     });
 
+    test('WS/HTTPUpgrade 强制 ALPN 为 http/1.1，gRPC 强制 h2，并通过 sing-box check', () async {
+      const wsUri =
+          'vless://11111111-1111-1111-1111-111111111111@ws.example.com:443'
+          '?alpn=h2%2Chttp%2F1.1&encryption=none&fp=chrome&host=&path=%2F&security=tls&sni=&type=ws#WS-H2';
+      final wsNode = UriParser.parseSingle(wsUri)!;
+      final wsCfg = SingBoxConfigBuilder.build(
+        selectedNode: wsNode,
+        settings: const AppSettings(routingMode: GlobalRoutingMode.proxy),
+        rules: const [],
+      );
+      final wsOut = (wsCfg['outbounds'] as List).first as Map<String, dynamic>;
+      expect((wsOut['tls'] as Map)['alpn'], ['http/1.1']);
+      expect((wsOut['tls'] as Map)['server_name'], 'ws.example.com');
+      await verifyWithCore(
+        const JsonEncoder.withIndent('  ').convert(wsCfg),
+        'VLESS-WS-ALPN-HTTP11',
+      );
+
+      const grpcUri =
+          'vless://11111111-1111-1111-1111-111111111111@grpc.example.com:443'
+          '?alpn=http%2F1.1&encryption=none&fp=chrome&security=tls&serviceName=gun&type=grpc#GRPC';
+      final grpcNode = UriParser.parseSingle(grpcUri)!;
+      final grpcCfg = SingBoxConfigBuilder.build(
+        selectedNode: grpcNode,
+        settings: const AppSettings(routingMode: GlobalRoutingMode.proxy),
+        rules: const [],
+      );
+      final grpcOut =
+          (grpcCfg['outbounds'] as List).first as Map<String, dynamic>;
+      expect((grpcOut['tls'] as Map)['alpn'], ['h2']);
+      await verifyWithCore(
+        const JsonEncoder.withIndent('  ').convert(grpcCfg),
+        'VLESS-GRPC-ALPN-H2',
+      );
+    });
+
     test('VLESS Reality 缺省 fp 自动补全 chrome uTLS、去除 -udp443 并兼容 insecure=1', () async {
       const uri =
           'vless://11111111-1111-1111-1111-111111111111@vless-r.example.com:443'

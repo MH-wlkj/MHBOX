@@ -92,7 +92,7 @@ class UriParser {
       params: {
         'uuid': uuid,
         'security': (q['security'] ?? '').toLowerCase(),
-        'sni': q['sni'] ?? q['peer'] ?? '',
+        'sni': (q['sni']?.isNotEmpty == true) ? q['sni']! : (q['peer'] ?? ''),
         'fp': q['fp'] ?? '',
         'pbk': q['pbk'] ?? '',
         'sid': q['sid'] ?? '',
@@ -179,7 +179,7 @@ class UriParser {
       params: {
         'password': password,
         'security': (q['security'] ?? 'tls').toLowerCase(),
-        'sni': q['sni'] ?? q['peer'] ?? '',
+        'sni': (q['sni']?.isNotEmpty == true) ? q['sni']! : (q['peer'] ?? ''),
         'alpn': q['alpn'] ?? '',
         'fp': q['fp'] ?? '',
         'type': (q['type'] ?? 'tcp').toLowerCase(),
@@ -291,7 +291,7 @@ class UriParser {
       rawUri: rawUri,
       params: {
         'password': password,
-        'sni': q['sni'] ?? q['peer'] ?? '',
+        'sni': (q['sni']?.isNotEmpty == true) ? q['sni']! : (q['peer'] ?? ''),
         'insecure': _isTruthyParam(q['insecure']) ||
             _isTruthyParam(q['allowInsecure']),
         'obfs': q['obfs'] ?? '',

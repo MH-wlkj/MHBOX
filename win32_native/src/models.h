@@ -476,7 +476,7 @@ struct AppSettings {
     bool lightweightMode = true;
     bool autoConnectOnStartup = false;
     bool launchAtStartup = false;
-    std::string testUrl = "http://www.gstatic.com/generate_204";
+    std::string testUrl = "http://cp.cloudflare.com/generate_204";
     AppThemeMode themeMode = AppThemeMode::System;
     TunStack tunStack = TunStack::Mixed;
     bool tunStrictRoute = true;
@@ -519,7 +519,7 @@ struct AppSettings {
         s.lightweightMode = j.has("lightweightMode") ? j.at("lightweightMode").asBool(true) : true;
         s.autoConnectOnStartup = j.has("autoConnectOnStartup") ? j.at("autoConnectOnStartup").asBool(false) : false;
         s.launchAtStartup = j.has("launchAtStartup") ? j.at("launchAtStartup").asBool(false) : false;
-        s.testUrl = j.at("testUrl").asString("http://www.gstatic.com/generate_204");
+        s.testUrl = j.at("testUrl").asString("http://cp.cloudflare.com/generate_204");
         s.themeMode = themeModeFromName(j.at("themeMode").asString("system"));
         s.tunStack = tunStackFromName(j.at("tunStack").asString("mixed"));
         s.tunStrictRoute = j.has("tunStrictRoute") ? j.at("tunStrictRoute").asBool(true) : true;

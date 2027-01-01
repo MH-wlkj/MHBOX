@@ -213,6 +213,29 @@ int main() {
     check(out0.at("tls").at("utls").at("fingerprint").asString() == "chrome",
           "Reality default uTLS fingerprint chrome");
 
+    // 验证 WS 强制 ALPN 为 http/1.1（即使链接带 h2,http/1.1）与 gRPC 强制 h2
+    auto nWsH2 = UriParser::parseSingle(
+        "vless://11111111-1111-1111-1111-111111111111@ws.example.com:443"
+        "?alpn=h2%2Chttp%2F1.1&encryption=none&fp=chrome&host=&path=%2F&security=tls&sni=&type=ws#WS-H2");
+    check(nWsH2.has_value(), "Parse VLESS WS with h2 alpn");
+    if (nWsH2.has_value()) {
+        auto wsCfg = SingBoxConfigBuilder::build(&(*nWsH2), AppSettings{}, rules, &rs);
+        const auto& wsAlpn = wsCfg.at("outbounds").asArray().at(0).at("tls").at("alpn").asArray();
+        check(wsAlpn.size() == 1 && wsAlpn[0].asString() == "http/1.1", "WS forces ALPN http/1.1");
+        verifyWithSingBox(wsCfg.dump(2), "Check VLESS WS ALPN http/1.1");
+    }
+
+    auto nGrpc = UriParser::parseSingle(
+        "vless://11111111-1111-1111-1111-111111111111@grpc.example.com:443"
+        "?alpn=http%2F1.1&encryption=none&fp=chrome&security=tls&serviceName=gun&type=grpc#GRPC");
+    check(nGrpc.has_value(), "Parse VLESS gRPC");
+    if (nGrpc.has_value()) {
+        auto grpcCfg = SingBoxConfigBuilder::build(&(*nGrpc), AppSettings{}, rules, &rs);
+        const auto& gAlpn = grpcCfg.at("outbounds").asArray().at(0).at("tls").at("alpn").asArray();
+        check(gAlpn.size() == 1 && gAlpn[0].asString() == "h2", "gRPC forces ALPN h2");
+        verifyWithSingBox(grpcCfg.dump(2), "Check VLESS gRPC ALPN h2");
+    }
+
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
 }

@@ -374,13 +374,21 @@ class SingBoxConfigBuilder {
       tls['insecure'] = true;
     }
 
-    final alpn = (p['alpn'] ?? '').toString();
-    if (alpn.isNotEmpty) {
-      tls['alpn'] = alpn
-          .split(',')
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
+    if (transportType == 'ws' || transportType == 'httpupgrade') {
+      // WebSocket/HTTPUpgrade 必须使用 HTTP/1.1，若携带 h2 或走 uTLS 默认 h2 会导致服务端断开 EOF
+      tls['alpn'] = ['http/1.1'];
+    } else if (transportType == 'grpc') {
+      // gRPC 必须使用 HTTP/2
+      tls['alpn'] = ['h2'];
+    } else {
+      final alpn = (p['alpn'] ?? '').toString();
+      if (alpn.isNotEmpty) {
+        tls['alpn'] = alpn
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+      }
     }
 
     final fp = (p['fp'] ?? '').toString().trim();

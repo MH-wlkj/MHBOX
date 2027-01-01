@@ -47,10 +47,22 @@ JsonValue buildTls(const ProxyNode& node, bool forceEnable) {
         tls["insecure"] = true;
     }
 
-    std::string alpn = p.at("alpn").asString();
-    if (!alpn.empty()) {
-        JsonValue arr = splitCsvArray(alpn);
-        if (!arr.asArray().empty()) tls["alpn"] = std::move(arr);
+    if (transportType == "ws" || transportType == "httpupgrade") {
+        // WebSocket/HTTPUpgrade 必须使用 HTTP/1.1，防止 h2 协商导致服务端 EOF
+        JsonValue arr = JsonValue::makeArray();
+        arr.push_back("http/1.1");
+        tls["alpn"] = std::move(arr);
+    } else if (transportType == "grpc") {
+        // gRPC 必须使用 HTTP/2
+        JsonValue arr = JsonValue::makeArray();
+        arr.push_back("h2");
+        tls["alpn"] = std::move(arr);
+    } else {
+        std::string alpn = p.at("alpn").asString();
+        if (!alpn.empty()) {
+            JsonValue arr = splitCsvArray(alpn);
+            if (!arr.asArray().empty()) tls["alpn"] = std::move(arr);
+        }
     }
 
     std::string fp = trimAscii(p.at("fp").asString());

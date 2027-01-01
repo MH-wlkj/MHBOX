@@ -118,7 +118,8 @@ enum class ProxyProtocol {
     Vmess,
     Trojan,
     Shadowsocks,
-    Hysteria2
+    Hysteria2,
+    Socks5
 };
 
 inline std::string protocolToName(ProxyProtocol p) {
@@ -128,6 +129,7 @@ inline std::string protocolToName(ProxyProtocol p) {
     case ProxyProtocol::Trojan: return "trojan";
     case ProxyProtocol::Shadowsocks: return "shadowsocks";
     case ProxyProtocol::Hysteria2: return "hysteria2";
+    case ProxyProtocol::Socks5: return "socks5";
     }
     return "vless";
 }
@@ -138,6 +140,7 @@ inline ProxyProtocol protocolFromName(const std::string& raw) {
     if (l == "trojan") return ProxyProtocol::Trojan;
     if (l == "shadowsocks" || l == "ss") return ProxyProtocol::Shadowsocks;
     if (l == "hysteria2" || l == "hy2") return ProxyProtocol::Hysteria2;
+    if (l == "socks5" || l == "socks") return ProxyProtocol::Socks5;
     return ProxyProtocol::Vless;
 }
 
@@ -148,6 +151,7 @@ inline std::wstring protocolShortLabel(ProxyProtocol p) {
     case ProxyProtocol::Trojan: return L"TROJAN";
     case ProxyProtocol::Shadowsocks: return L"SS";
     case ProxyProtocol::Hysteria2: return L"HY2";
+    case ProxyProtocol::Socks5: return L"SOCKS5";
     }
     return L"VLESS";
 }
@@ -159,6 +163,7 @@ inline COLORREF protocolBadgeColor(ProxyProtocol p) {
     case ProxyProtocol::Trojan: return RGB(52, 199, 89);
     case ProxyProtocol::Shadowsocks: return RGB(255, 149, 0);
     case ProxyProtocol::Hysteria2: return RGB(255, 45, 85);
+    case ProxyProtocol::Socks5: return RGB(0, 168, 150);
     }
     return RGB(0, 122, 255);
 }
@@ -493,6 +498,8 @@ struct AppSettings {
     // 记住用户上次调整的 96-DPI 逻辑客户区宽高（0 表示使用屏幕自适应默认值）
     int windowWidth = 0;
     int windowHeight = 0;
+    // 窗口默认尺寸代次（2 = v1.2.2 宽屏 720x760，用于平滑升级老用户旧尺寸）
+    int windowLayoutVer = 2;
 
     JsonValue toJson() const {
         JsonValue j = JsonValue::makeObject();
@@ -514,6 +521,7 @@ struct AppSettings {
         j["tunMtu"] = tunMtu;
         j["windowWidth"] = windowWidth;
         j["windowHeight"] = windowHeight;
+        j["windowLayoutVer"] = windowLayoutVer;
         return j;
     }
 
@@ -540,6 +548,7 @@ struct AppSettings {
         s.tunMtu = j.at("tunMtu").asInt(9000);
         s.windowWidth = j.at("windowWidth").asInt(0);
         s.windowHeight = j.at("windowHeight").asInt(0);
+        s.windowLayoutVer = j.at("windowLayoutVer").asInt(0);
         return s;
     }
 };

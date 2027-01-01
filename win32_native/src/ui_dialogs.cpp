@@ -19,15 +19,25 @@ namespace {
 constexpr const wchar_t* kDialogClass = L"MHBOX_Modal_Dialog";
 constexpr const wchar_t* kPopupClass = L"MHBOX_Popup_Select";
 constexpr const wchar_t* kNodeDetailClass = L"MHBOX_Node_Detail_Dialog";
+constexpr const wchar_t* kAddSocks5Class = L"MHBOX_Add_Socks5_Dialog";
 
 constexpr int ID_OK = 1;
 constexpr int ID_CANCEL = 2;
 constexpr int ID_COPY = 100;
 constexpr int ID_ND_NAME_EDIT = 301;
 constexpr int ID_ND_URI_EDIT = 302;
+constexpr int ID_S5_QUICK_EDIT = 401;
+constexpr int ID_S5_NAME_EDIT = 402;
+constexpr int ID_S5_HOST_EDIT = 403;
+constexpr int ID_S5_PORT_EDIT = 404;
+constexpr int ID_S5_USER_EDIT = 405;
+constexpr int ID_S5_PASS_EDIT = 406;
 constexpr UINT_PTR TIMER_COPY_RESET = 1;
+constexpr UINT_PTR TIMER_S5_PASTE_RESET = 2;
 
 bool gDarkMode = false;
+DWORD gLastPopupCloseTick = 0;
+RECT gLastPopupAnchor{};
 std::atomic<int> gNextCtrlId{2000};
 
 int nextCtrlId() {
@@ -109,6 +119,21 @@ void ensureNodeDetailClass() {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;
     wc.lpszClassName = kNodeDetailClass;
+    RegisterClassExW(&wc);
+    registered = true;
+}
+
+void ensureAddSocks5Class() {
+    static bool registered = false;
+    if (registered) return;
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = nullptr;
+    wc.lpszClassName = kAddSocks5Class;
     RegisterClassExW(&wc);
     registered = true;
 }
@@ -356,6 +381,7 @@ struct PopupCtx {
     int scrollY = 0;
     int maxScroll = 0;
     int hoverIdx = -1;
+    int pressedIdx = -1;
     int selectedIdx = -1;
     bool done = false;
     bool trackingLeave = false;
@@ -436,8 +462,12 @@ LRESULT CALLBACK PopupWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (iy + ih < clipTop || iy > clipBot) continue;
 
                     RECT rowRc{padX, iy + dpiScale(1, dpi), w - padX, iy + ih - dpiScale(1, dpi)};
+                    bool isPressed = (static_cast<int>(i) == ctx->pressedIdx);
                     bool isHover = (static_cast<int>(i) == ctx->hoverIdx);
-                    if (isHover) {
+                    if (isPressed) {
+                        fillRoundRect(mem, rowRc, dpiScale(8, dpi),
+                                      gDarkMode ? RGB(36, 66, 104) : RGB(214, 232, 255));
+                    } else if (isHover) {
                         fillRoundRect(mem, rowRc, dpiScale(8, dpi), hoverCol);
                     } else if (item.selected) {
                         fillRoundRect(mem, rowRc, dpiScale(8, dpi), selBgCol);
@@ -503,7 +533,7 @@ LRESULT CALLBACK PopupWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
                 Gdiplus::GraphicsPath borderPath;
                 addRoundRectPath(borderPath, 0.5f, 0.5f, static_cast<Gdiplus::REAL>(w - 1),
-                                 static_cast<Gdiplus::REAL>(h - 1), static_cast<Gdiplus::REAL>(dpiScale(10, dpi)));
+                                 static_cast<Gdiplus::REAL>(h - 1), static_cast<Gdiplus::REAL>(dpiScale(12, dpi)));
                 Gdiplus::Pen pen(toGdip(borderCol), 1.0f);
                 g.DrawPath(&pen, &borderPath);
             }
@@ -543,15 +573,28 @@ LRESULT CALLBACK PopupWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         return 0;
+    case WM_LBUTTONDOWN:
+        if (ctx) {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            ctx->pressedIdx = ctx->hitTest(static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)),
+                                           rc.right - rc.left, rc.bottom - rc.top);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
     case WM_LBUTTONUP:
         if (ctx) {
             RECT rc{};
             GetClientRect(hwnd, &rc);
             int idx = ctx->hitTest(static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)),
                                    rc.right - rc.left, rc.bottom - rc.top);
-            if (idx >= 0) {
+            int wasPressed = ctx->pressedIdx;
+            ctx->pressedIdx = -1;
+            if (idx >= 0 && idx == wasPressed) {
                 ctx->selectedIdx = idx;
                 ctx->done = true;
+            } else {
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
         }
         return 0;
@@ -588,11 +631,6 @@ LRESULT CALLBACK PopupWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_ACTIVATE:
         if (ctx && LOWORD(wp) == WA_INACTIVE) {
-            ctx->done = true;
-        }
-        return 0;
-    case WM_KILLFOCUS:
-        if (ctx) {
             ctx->done = true;
         }
         return 0;
@@ -869,16 +907,27 @@ LRESULT CALLBACK NodeDetailWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                        pad + dpiScale(14, dpi) + bsz, y + (dpiScale(52, dpi) + bsz) / 2};
             drawIconBadge(mem, cIcon, c.purple, VecIcon::Chain);
             drawTextRect(mem, L"代理通过（链式前置）",
-                         {cIcon.right + dpiScale(10, dpi), y, pad + cw / 2 + dpiScale(30, dpi), y + dpiScale(52, dpi)},
+                         {cIcon.right + dpiScale(10, dpi), y, pad + cw / 2 + dpiScale(12, dpi), y + dpiScale(52, dpi)},
                          c.text, ctx->fonts.bodyBold);
             std::wstring detourLabel = ctx->currentDetourLabel();
+            int pillH = dpiScale(30, dpi);
+            int pillMaxW = std::min(dpiScale(220, dpi), cw / 2 - dpiScale(24, dpi));
+            int estPillW = std::clamp(dpiScale(static_cast<int>(detourLabel.size()) * 13 + 38, dpi),
+                                      dpiScale(118, dpi), pillMaxW);
+            RECT pillRc{pad + cw - dpiScale(14, dpi) - estPillW, y + (dpiScale(52, dpi) - pillH) / 2,
+                        pad + cw - dpiScale(14, dpi), y + (dpiScale(52, dpi) + pillH) / 2};
+            COLORREF pillBg = (ctx->hoverId == 1)
+                ? blendColor(c.cardSub, c.primary, gDarkMode ? 45 : 22)
+                : c.cardSub;
+            COLORREF pillBorder = (ctx->hoverId == 1) ? c.primary : c.divider;
+            fillRoundRect(mem, pillRc, dpiScale(8, dpi), pillBg, pillBorder);
             drawTextRect(mem, detourLabel,
-                         {pad + cw / 2, y, pad + cw - dpiScale(32, dpi), y + dpiScale(52, dpi)},
-                         ctx->detourId.empty() ? c.textMuted : c.purple,
-                         ctx->fonts.body, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            drawVectorIcon(mem, {pad + cw - dpiScale(26, dpi), y + (dpiScale(52, dpi) - dpiScale(14, dpi)) / 2,
-                                 pad + cw - dpiScale(12, dpi), y + (dpiScale(52, dpi) + dpiScale(14, dpi)) / 2},
-                           VecIcon::ChevronRight, c.textMuted, 1.9f);
+                         {pillRc.left + dpiScale(10, dpi), pillRc.top, pillRc.right - dpiScale(26, dpi), pillRc.bottom},
+                         ctx->detourId.empty() ? c.text : c.purple,
+                         ctx->fonts.smallFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            drawVectorIcon(mem, {pillRc.right - dpiScale(21, dpi), pillRc.top + dpiScale(8, dpi),
+                                 pillRc.right - dpiScale(7, dpi), pillRc.bottom - dpiScale(8, dpi)},
+                           VecIcon::ChevronDown, ctx->detourId.empty() ? c.textMuted : c.purple, 1.9f);
 
             // 链路预览条
             RECT previewRc{pad + dpiScale(14, dpi), y + dpiScale(56, dpi),
@@ -901,7 +950,10 @@ LRESULT CALLBACK NodeDetailWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int uriCardH = dpiScale(126, dpi);
             RECT uriCard{pad, y, pad + cw, y + uriCardH};
             fillRoundRect(mem, uriCard, cardR, c.card);
-            drawTextRect(mem, L"原始链接",
+            std::wstring uriTitle = (node.protocol == ProxyProtocol::Socks5)
+                ? L"SOCKS5 配置（IP:端口:用户名:密码）"
+                : L"原始链接";
+            drawTextRect(mem, uriTitle,
                          {pad + dpiScale(14, dpi), y + dpiScale(10, dpi), ctx->copyBtnRc.left - dpiScale(8, dpi), y + dpiScale(34, dpi)},
                          c.textMuted, ctx->fonts.section);
 
@@ -1004,6 +1056,11 @@ int showPopupSelect(
     bool alignRight
 ) {
     if (items.empty()) return -1;
+    // 防抖：若刚在同一触发区域失活关闭，避免再次点击反复弹开
+    if (GetTickCount() - gLastPopupCloseTick < 220 && EqualRect(&anchorScreenRect, &gLastPopupAnchor)) {
+        gLastPopupCloseTick = 0;
+        return -1;
+    }
     ensurePopupClass();
 
     UINT dpi = owner ? GetDpiForWindow(owner) : GetDpiForSystem();
@@ -1085,6 +1142,8 @@ int showPopupSelect(
     }
 
     DestroyWindow(popup);
+    gLastPopupCloseTick = GetTickCount();
+    gLastPopupAnchor = anchorScreenRect;
     if (owner && IsWindow(owner)) {
         SetActiveWindow(owner);
         SetForegroundWindow(owner);
@@ -1201,115 +1260,608 @@ bool showTwoFieldInput(
     return r == 1;
 }
 
-bool showManualNode(HWND owner, ProxyNode& outNode) {
-    UINT dpi = owner ? GetDpiForWindow(owner) : 96;
-    if (dpi == 0) dpi = 96;
-    ModalCtx ctx;
-    HWND dlg = createModalWindow(owner, L"手动创建节点", 400, 370, &ctx);
-    HFONT font = makeUiFont(owner);
+namespace {
 
-    makeLabel(dlg, font, L"协议", 16, 14, 80, 22, dpi);
-    HWND cbProto = makeCombo(dlg, font, {L"VLESS", L"VMESS", L"TROJAN", L"Shadowsocks", L"Hysteria2"}, 0, 100, 12, 284, 180, dpi);
+// ---------- 纯 GDI+ 蓝白卡片式「添加落地 SOCKS5」弹窗 ----------
 
-    makeLabel(dlg, font, L"备注名称", 16, 52, 80, 22, dpi);
-    HWND eName = makeEdit(dlg, font, L"", 100, 48, 284, 28, dpi);
+struct AddSocks5Ctx {
+    const std::vector<DetourCandidate>* candidates = nullptr;
+    std::function<std::wstring(const std::string&)> formatChainPreview;
+    std::string detourId;
+    UiColors colors = UiColors::light();
+    UiFonts fonts;
+    UINT dpi = 96;
+    HBRUSH editBrush = nullptr;
 
-    makeLabel(dlg, font, L"服务器地址", 16, 92, 80, 22, dpi);
-    HWND eHost = makeEdit(dlg, font, L"", 100, 88, 284, 28, dpi);
+    HWND quickEdit = nullptr;
+    HWND nameEdit = nullptr;
+    HWND hostEdit = nullptr;
+    HWND portEdit = nullptr;
+    HWND userEdit = nullptr;
+    HWND passEdit = nullptr;
 
-    makeLabel(dlg, font, L"端口", 16, 132, 80, 22, dpi);
-    HWND ePort = makeEdit(dlg, font, L"443", 100, 128, 284, 28, dpi);
+    RECT pasteBtnRc{};
+    RECT detourRowRc{};
+    RECT cancelBtnRc{};
+    RECT saveBtnRc{};
 
-    makeLabel(dlg, font, L"UUID / 密码", 16, 172, 80, 22, dpi);
-    HWND eSecret = makeEdit(dlg, font, L"", 100, 168, 284, 28, dpi);
+    RECT quickBoxRc{};
+    RECT nameBoxRc{};
+    RECT hostBoxRc{};
+    RECT portBoxRc{};
+    RECT userBoxRc{};
+    RECT passBoxRc{};
 
-    makeLabel(dlg, font, L"加密方式(SS)", 16, 212, 80, 22, dpi);
-    HWND eMethod = makeEdit(dlg, font, L"aes-256-gcm", 100, 208, 284, 28, dpi);
+    int hoverId = 0; // 1=paste 2=detour 3=cancel 4=save
+    bool trackingLeave = false;
+    bool updatingFields = false;
+    bool pastedFeedback = false;
+    std::wstring parseHint;
+    bool parseError = false;
+    bool done = false;
+    bool accepted = false;
+    ProxyNode outNode;
 
-    makeLabel(dlg, font, L"SNI (可选)", 16, 252, 80, 22, dpi);
-    HWND eSni = makeEdit(dlg, font, L"", 100, 248, 284, 28, dpi);
-
-    HWND chkTls = CreateWindowExW(0, L"BUTTON", L"启用 TLS",
-                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                  dpiScale(100, dpi), dpiScale(286, dpi), dpiScale(160, dpi), dpiScale(24, dpi),
-                                  dlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(nextCtrlId())),
-                                  GetModuleHandleW(nullptr), nullptr);
-    setFont(chkTls, font);
-    SendMessageW(chkTls, BM_SETCHECK, BST_CHECKED, 0);
-
-    makeButton(dlg, font, L"取消", ID_CANCEL, 214, 322, 80, 30, dpi);
-    makeButton(dlg, font, L"创建", ID_OK, 304, 322, 80, 30, dpi, BS_DEFPUSHBUTTON);
-
-    ctx.onCommand = [&](int id) {
-        if (id == ID_OK) {
-            std::string host = trimAscii(wideToUtf8(getControlText(eHost)));
-            std::string secret = trimAscii(wideToUtf8(getControlText(eSecret)));
-            int port = std::atoi(trimAscii(wideToUtf8(getControlText(ePort))).c_str());
-            if (host.empty() || secret.empty() || port <= 0 || port > 65535) {
-                MessageBoxW(dlg, L"请填写有效的服务器地址、端口和 UUID/密码", L"提示", MB_ICONINFORMATION);
-                return;
-            }
-            int pIdx = static_cast<int>(SendMessageW(cbProto, CB_GETCURSEL, 0, 0));
-            ProxyProtocol proto = ProxyProtocol::Vless;
-            if (pIdx == 1) proto = ProxyProtocol::Vmess;
-            else if (pIdx == 2) proto = ProxyProtocol::Trojan;
-            else if (pIdx == 3) proto = ProxyProtocol::Shadowsocks;
-            else if (pIdx == 4) proto = ProxyProtocol::Hysteria2;
-
-            bool useTls = (SendMessageW(chkTls, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            std::string name = trimAscii(wideToUtf8(getControlText(eName)));
-            if (name.empty()) name = host + ":" + std::to_string(port);
-            std::string sni = trimAscii(wideToUtf8(getControlText(eSni)));
-            std::string method = trimAscii(wideToUtf8(getControlText(eMethod)));
-            if (method.empty()) method = "aes-256-gcm";
-
-            JsonValue params = JsonValue::makeObject();
-            if (proto == ProxyProtocol::Vless) {
-                params["uuid"] = secret;
-                params["security"] = useTls ? "tls" : "";
-                params["sni"] = sni;
-                params["type"] = "tcp";
-            } else if (proto == ProxyProtocol::Vmess) {
-                params["uuid"] = secret;
-                params["alterId"] = 0;
-                params["security"] = "auto";
-                params["net"] = "tcp";
-                params["tls"] = useTls ? "tls" : "";
-                params["sni"] = sni;
-            } else if (proto == ProxyProtocol::Trojan) {
-                params["password"] = secret;
-                params["security"] = "tls";
-                params["sni"] = sni;
-                params["type"] = "tcp";
-            } else if (proto == ProxyProtocol::Shadowsocks) {
-                params["method"] = method;
-                params["password"] = secret;
-            } else if (proto == ProxyProtocol::Hysteria2) {
-                params["password"] = secret;
-                params["sni"] = sni;
-            }
-
-            outNode = ProxyNode{};
-            outNode.id = UriParser::nextNodeId();
-            outNode.name = name;
-            outNode.protocol = proto;
-            outNode.server = host;
-            outNode.port = port;
-            outNode.group = "本地节点";
-            outNode.params = std::move(params);
-            outNode.createdAt = nowIso8601();
-
-            ctx.result = 1;
-            ctx.done = true;
-        } else if (id == ID_CANCEL) {
-            ctx.result = 0;
-            ctx.done = true;
+    std::wstring currentDetourLabel() const {
+        if (detourId.empty() || !candidates) return L"无（直连）";
+        for (const auto& c : *candidates) {
+            if (c.id == detourId) return c.name;
         }
+        return L"无（直连）";
+    }
+
+    int hitTest(int x, int y) const {
+        POINT pt{x, y};
+        if (PtInRect(&pasteBtnRc, pt)) return 1;
+        if (PtInRect(&detourRowRc, pt)) return 2;
+        if (PtInRect(&cancelBtnRc, pt)) return 3;
+        if (PtInRect(&saveBtnRc, pt)) return 4;
+        return 0;
+    }
+
+    void layoutRects(int w, int h) {
+        int pad = dpiScale(16, dpi);
+        int cw = w - pad * 2;
+        int innerPad = dpiScale(14, dpi);
+        int y = dpiScale(14, dpi);
+
+        // 卡片 1：快捷粘贴自动识别
+        int c1Y = y;
+        pasteBtnRc = {pad + cw - dpiScale(116, dpi), c1Y + dpiScale(10, dpi),
+                      pad + cw - innerPad, c1Y + dpiScale(34, dpi)};
+        quickBoxRc = {pad + innerPad, c1Y + dpiScale(40, dpi),
+                      pad + cw - innerPad, c1Y + dpiScale(74, dpi)};
+        y += dpiScale(102, dpi) + dpiScale(12, dpi);
+
+        // 卡片 2：SOCKS5 连接信息
+        int c2Y = y;
+        nameBoxRc = {pad + innerPad, c2Y + dpiScale(32, dpi),
+                     pad + cw - innerPad, c2Y + dpiScale(64, dpi)};
+        int colGap = dpiScale(10, dpi);
+        int innerW = cw - innerPad * 2;
+        int hostW = static_cast<int>(innerW * 0.68);
+        hostBoxRc = {pad + innerPad, c2Y + dpiScale(94, dpi),
+                     pad + innerPad + hostW, c2Y + dpiScale(126, dpi)};
+        portBoxRc = {hostBoxRc.right + colGap, c2Y + dpiScale(94, dpi),
+                     pad + cw - innerPad, c2Y + dpiScale(126, dpi)};
+        int halfW = (innerW - colGap) / 2;
+        userBoxRc = {pad + innerPad, c2Y + dpiScale(156, dpi),
+                     pad + innerPad + halfW, c2Y + dpiScale(188, dpi)};
+        passBoxRc = {userBoxRc.right + colGap, c2Y + dpiScale(156, dpi),
+                     pad + cw - innerPad, c2Y + dpiScale(188, dpi)};
+        y += dpiScale(204, dpi) + dpiScale(12, dpi);
+
+        // 卡片 3：前置代理（链式转发）
+        int c3Y = y;
+        detourRowRc = {pad, c3Y, pad + cw, c3Y + dpiScale(52, dpi)};
+        y += dpiScale(104, dpi) + dpiScale(16, dpi);
+
+        // 底部按钮栏
+        int btnH = dpiScale(38, dpi);
+        int btnY = std::min(h - pad - btnH, y);
+        saveBtnRc = {pad + cw - dpiScale(124, dpi), btnY, pad + cw, btnY + btnH};
+        cancelBtnRc = {saveBtnRc.left - dpiScale(10, dpi) - dpiScale(84, dpi), btnY,
+                       saveBtnRc.left - dpiScale(10, dpi), btnY + btnH};
+
+        auto placeEdit = [&](HWND e, const RECT& box) {
+            if (!e) return;
+            int padX = dpiScale(8, dpi);
+            int eh = dpiScale(20, dpi);
+            int ey = box.top + ((box.bottom - box.top) - eh) / 2;
+            SetWindowPos(e, nullptr, box.left + padX, ey,
+                         std::max(30, static_cast<int>((box.right - box.left) - padX * 2)), eh,
+                         SWP_NOZORDER);
+        };
+        placeEdit(quickEdit, quickBoxRc);
+        placeEdit(nameEdit, nameBoxRc);
+        placeEdit(hostEdit, hostBoxRc);
+        placeEdit(portEdit, portBoxRc);
+        placeEdit(userEdit, userBoxRc);
+        placeEdit(passEdit, passBoxRc);
+    }
+
+    bool applyParsedText(const std::string& raw, bool silentIfEmpty) {
+        std::string trimmed = trimAscii(raw);
+        if (trimmed.empty()) {
+            if (!silentIfEmpty) {
+                parseHint = L"请输入或粘贴 IP:端口:用户名:密码";
+                parseError = true;
+            } else {
+                parseHint.clear();
+                parseError = false;
+            }
+            return false;
+        }
+        Socks5Parsed sp;
+        if (!UriParser::parseSocks5Spec(trimmed, sp)) {
+            parseHint = L"未识别格式，示例：1.2.3.4:1080:user:pass";
+            parseError = true;
+            return false;
+        }
+        updatingFields = true;
+        SetWindowTextW(hostEdit, utf8ToWide(sp.host).c_str());
+        SetWindowTextW(portEdit, std::to_wstring(sp.port).c_str());
+        SetWindowTextW(userEdit, utf8ToWide(sp.username).c_str());
+        SetWindowTextW(passEdit, utf8ToWide(sp.password).c_str());
+        std::string curName = trimAscii(wideToUtf8(getControlText(nameEdit)));
+        if (curName.empty()) {
+            std::string suggested = sp.remark.empty()
+                ? ("SOCKS5 · " + sp.host + ":" + std::to_string(sp.port))
+                : sp.remark;
+            SetWindowTextW(nameEdit, utf8ToWide(suggested).c_str());
+        }
+        updatingFields = false;
+        parseHint = sp.username.empty()
+            ? (L"已自动识别：" + utf8ToWide(sp.host) + L":" + std::to_wstring(sp.port) + L"（无鉴权）")
+            : (L"已自动识别：" + utf8ToWide(sp.host) + L":" + std::to_wstring(sp.port) + L" · 含账号密码");
+        parseError = false;
+        return true;
+    }
+};
+
+void openAddSocks5DetourPopup(HWND dlg, AddSocks5Ctx& ctx) {
+    if (!ctx.candidates) return;
+    std::vector<PopupSelectItem> items;
+    PopupSelectItem noneItem;
+    noneItem.title = L"无（直连连接）";
+    noneItem.subtitle = L"直接连接 SOCKS5 服务器，创建后也可修改";
+    noneItem.hasIcon = true;
+    noneItem.icon = VecIcon::Globe;
+    noneItem.iconColor = ctx.colors.textMuted;
+    noneItem.selected = ctx.detourId.empty();
+    items.push_back(std::move(noneItem));
+
+    for (const auto& cand : *ctx.candidates) {
+        PopupSelectItem item;
+        item.title = cand.name;
+        item.subtitle = cand.serverPort;
+        item.badgeText = protocolShortLabel(cand.protocol);
+        item.badgeColor = protocolBadgeColor(cand.protocol);
+        item.selected = (!ctx.detourId.empty() && cand.id == ctx.detourId);
+        items.push_back(std::move(item));
+    }
+
+    RECT anchorScreen = ctx.detourRowRc;
+    MapWindowPoints(dlg, nullptr, reinterpret_cast<LPPOINT>(&anchorScreen), 2);
+    int widthDip = MulDiv(ctx.detourRowRc.right - ctx.detourRowRc.left, 96, static_cast<int>(ctx.dpi));
+    int picked = showPopupSelect(dlg, anchorScreen, std::max(340, widthDip), L"选择前置代理节点", items, false);
+    if (picked == 0) {
+        ctx.detourId.clear();
+        InvalidateRect(dlg, nullptr, FALSE);
+    } else if (picked > 0 && static_cast<size_t>(picked - 1) < ctx.candidates->size()) {
+        ctx.detourId = (*ctx.candidates)[static_cast<size_t>(picked - 1)].id;
+        InvalidateRect(dlg, nullptr, FALSE);
+    }
+}
+
+void triggerAddSocks5Action(HWND dlg, AddSocks5Ctx& ctx, int hitId) {
+    if (hitId == 1) {
+        std::wstring clip = WinSys::readTextFromClipboard(dlg);
+        std::string firstLine = trimAscii(wideToUtf8(clip));
+        size_t nl = firstLine.find_first_of("\r\n");
+        if (nl != std::string::npos) firstLine = trimAscii(firstLine.substr(0, nl));
+        if (!firstLine.empty()) {
+            ctx.updatingFields = true;
+            SetWindowTextW(ctx.quickEdit, utf8ToWide(firstLine).c_str());
+            ctx.updatingFields = false;
+        }
+        if (ctx.applyParsedText(firstLine, false)) {
+            ctx.pastedFeedback = true;
+            SetTimer(dlg, TIMER_S5_PASTE_RESET, 1800, nullptr);
+        }
+        InvalidateRect(dlg, nullptr, FALSE);
+    } else if (hitId == 2) {
+        openAddSocks5DetourPopup(dlg, ctx);
+    } else if (hitId == 3) {
+        ctx.accepted = false;
+        ctx.done = true;
+    } else if (hitId == 4) {
+        std::string host = trimAscii(wideToUtf8(getControlText(ctx.hostEdit)));
+        int port = std::atoi(trimAscii(wideToUtf8(getControlText(ctx.portEdit))).c_str());
+        if (host.empty() || port < 1 || port > 65535) {
+            std::string quick = trimAscii(wideToUtf8(getControlText(ctx.quickEdit)));
+            if (!quick.empty() && ctx.applyParsedText(quick, false)) {
+                host = trimAscii(wideToUtf8(getControlText(ctx.hostEdit)));
+                port = std::atoi(trimAscii(wideToUtf8(getControlText(ctx.portEdit))).c_str());
+            }
+        }
+        if (host.empty() || port < 1 || port > 65535) {
+            ctx.parseHint = L"请填写有效的 IP/域名和端口（1 - 65535），或粘贴 IP:端口:用户名:密码";
+            ctx.parseError = true;
+            InvalidateRect(dlg, nullptr, FALSE);
+            SetFocus(ctx.quickEdit);
+            return;
+        }
+        std::string user = trimAscii(wideToUtf8(getControlText(ctx.userEdit)));
+        std::string pass = wideToUtf8(getControlText(ctx.passEdit));
+        std::string name = trimAscii(wideToUtf8(getControlText(ctx.nameEdit)));
+        if (name.empty()) {
+            name = "SOCKS5 · " + host + ":" + std::to_string(port);
+        }
+
+        std::string formattedHost = (host.find(':') != std::string::npos) ? ("[" + host + "]") : host;
+        std::string canonical = formattedHost + ":" + std::to_string(port);
+        if (!user.empty() || !pass.empty()) {
+            canonical += ":" + user + ":" + pass;
+        }
+
+        JsonValue params = JsonValue::makeObject();
+        params["username"] = user;
+        params["password"] = pass;
+
+        ctx.outNode = ProxyNode{};
+        ctx.outNode.id = UriParser::nextNodeId();
+        ctx.outNode.name = name;
+        ctx.outNode.protocol = ProxyProtocol::Socks5;
+        ctx.outNode.server = host;
+        ctx.outNode.port = port;
+        ctx.outNode.group = "本地节点";
+        ctx.outNode.rawUri = canonical;
+        ctx.outNode.params = std::move(params);
+        ctx.outNode.detourNodeId = ctx.detourId;
+        ctx.outNode.createdAt = nowIso8601();
+
+        ctx.accepted = true;
+        ctx.done = true;
+    }
+}
+
+LRESULT CALLBACK AddSocks5WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* ctx = reinterpret_cast<AddSocks5Ctx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC:
+        if (ctx && ctx->editBrush) {
+            HDC hdc = reinterpret_cast<HDC>(wp);
+            SetTextColor(hdc, ctx->colors.text);
+            SetBkColor(hdc, ctx->colors.cardSub);
+            return reinterpret_cast<LRESULT>(ctx->editBrush);
+        }
+        break;
+    case WM_TIMER:
+        if (ctx && wp == TIMER_S5_PASTE_RESET) {
+            KillTimer(hwnd, TIMER_S5_PASTE_RESET);
+            ctx->pastedFeedback = false;
+            InvalidateRect(hwnd, &ctx->pasteBtnRc, FALSE);
+        }
+        return 0;
+    case WM_COMMAND:
+        if (ctx && !ctx->updatingFields && LOWORD(wp) == ID_S5_QUICK_EDIT && HIWORD(wp) == EN_CHANGE) {
+            std::string raw = wideToUtf8(getControlText(ctx->quickEdit));
+            ctx->applyParsedText(raw, true);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        int w = rc.right - rc.left;
+        int h = rc.bottom - rc.top;
+        if (ctx && w > 0 && h > 0) {
+            ctx->layoutRects(w, h);
+            const auto& c = ctx->colors;
+            UINT dpi = ctx->dpi;
+            int pad = dpiScale(16, dpi);
+            int cw = w - pad * 2;
+            int innerPad = dpiScale(14, dpi);
+            int cardR = dpiScale(13, dpi);
+
+            HDC mem = CreateCompatibleDC(hdc);
+            HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+            HGDIOBJ oldBmp = SelectObject(mem, bmp);
+
+            HBRUSH bgBr = CreateSolidBrush(c.bg);
+            FillRect(mem, &rc, bgBr);
+            DeleteObject(bgBr);
+
+            int y = dpiScale(14, dpi);
+
+            // 卡片 1：快捷粘贴自动识别
+            int c1H = dpiScale(102, dpi);
+            fillRoundRect(mem, {pad, y, pad + cw, y + c1H}, cardR, c.card);
+            drawTextRect(mem, L"快捷粘贴自动识别（IP:端口:用户名:密码）",
+                         {pad + innerPad, y + dpiScale(10, dpi), ctx->pasteBtnRc.left - dpiScale(8, dpi), y + dpiScale(34, dpi)},
+                         c.textMuted, ctx->fonts.section);
+
+            COLORREF pasteBg = ctx->pastedFeedback
+                ? blendColor(c.card, c.green, gDarkMode ? 65 : 32)
+                : blendColor(c.card, c.primary, ctx->hoverId == 1 ? (gDarkMode ? 88 : 50) : (gDarkMode ? 65 : 28));
+            fillRoundRect(mem, ctx->pasteBtnRc, dpiScale(7, dpi), pasteBg);
+            drawTextRect(mem, ctx->pastedFeedback ? L"✓ 已识别" : L"从剪贴板识别", ctx->pasteBtnRc,
+                         ctx->pastedFeedback ? c.green : c.primary,
+                         ctx->fonts.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            fillRoundRect(mem, ctx->quickBoxRc, dpiScale(8, dpi), c.cardSub, c.divider);
+            std::wstring hint = ctx->parseHint.empty()
+                ? L"支持直接粘贴 IP:端口:用户名:密码、无密码 IP:端口 或 socks5:// 链接"
+                : ctx->parseHint;
+            COLORREF hintCol = ctx->parseHint.empty() ? c.textMuted : (ctx->parseError ? c.red : c.green);
+            drawTextRect(mem, hint,
+                         {pad + innerPad, y + dpiScale(78, dpi), pad + cw - innerPad, y + dpiScale(96, dpi)},
+                         hintCol, ctx->fonts.smallFont);
+            y += c1H + dpiScale(12, dpi);
+
+            // 卡片 2：连接信息
+            int c2H = dpiScale(204, dpi);
+            fillRoundRect(mem, {pad, y, pad + cw, y + c2H}, cardR, c.card);
+            drawTextRect(mem, L"备注名称",
+                         {ctx->nameBoxRc.left, y + dpiScale(10, dpi), ctx->nameBoxRc.right, y + dpiScale(28, dpi)},
+                         c.textMuted, ctx->fonts.section);
+            fillRoundRect(mem, ctx->nameBoxRc, dpiScale(8, dpi), c.cardSub, c.divider);
+
+            drawTextRect(mem, L"服务器 IP / 域名",
+                         {ctx->hostBoxRc.left, y + dpiScale(72, dpi), ctx->hostBoxRc.right, y + dpiScale(90, dpi)},
+                         c.textMuted, ctx->fonts.section);
+            fillRoundRect(mem, ctx->hostBoxRc, dpiScale(8, dpi), c.cardSub, c.divider);
+
+            drawTextRect(mem, L"端口",
+                         {ctx->portBoxRc.left, y + dpiScale(72, dpi), ctx->portBoxRc.right, y + dpiScale(90, dpi)},
+                         c.textMuted, ctx->fonts.section);
+            fillRoundRect(mem, ctx->portBoxRc, dpiScale(8, dpi), c.cardSub, c.divider);
+
+            drawTextRect(mem, L"用户名（可选）",
+                         {ctx->userBoxRc.left, y + dpiScale(134, dpi), ctx->userBoxRc.right, y + dpiScale(152, dpi)},
+                         c.textMuted, ctx->fonts.section);
+            fillRoundRect(mem, ctx->userBoxRc, dpiScale(8, dpi), c.cardSub, c.divider);
+
+            drawTextRect(mem, L"密码（可选）",
+                         {ctx->passBoxRc.left, y + dpiScale(134, dpi), ctx->passBoxRc.right, y + dpiScale(152, dpi)},
+                         c.textMuted, ctx->fonts.section);
+            fillRoundRect(mem, ctx->passBoxRc, dpiScale(8, dpi), c.cardSub, c.divider);
+            y += c2H + dpiScale(12, dpi);
+
+            // 卡片 3：前置代理（链式转发）
+            int c3H = dpiScale(104, dpi);
+            fillRoundRect(mem, {pad, y, pad + cw, y + c3H}, cardR, c.card);
+            if (ctx->hoverId == 2) {
+                RECT hoverRc{pad + dpiScale(4, dpi), y + dpiScale(4, dpi),
+                             pad + cw - dpiScale(4, dpi), y + dpiScale(49, dpi)};
+                fillRoundRect(mem, hoverRc, dpiScale(9, dpi),
+                              gDarkMode ? RGB(34, 42, 56) : RGB(238, 245, 255));
+            }
+            int bsz = dpiScale(28, dpi);
+            RECT cIcon{pad + innerPad, y + (dpiScale(52, dpi) - bsz) / 2,
+                       pad + innerPad + bsz, y + (dpiScale(52, dpi) + bsz) / 2};
+            drawIconBadge(mem, cIcon, c.purple, VecIcon::Chain);
+            drawTextRect(mem, L"前置代理（链式转发）",
+                         {cIcon.right + dpiScale(10, dpi), y, pad + cw / 2 + dpiScale(16, dpi), y + dpiScale(52, dpi)},
+                         c.text, ctx->fonts.bodyBold);
+
+            std::wstring detourLabel = ctx->currentDetourLabel();
+            int pillH = dpiScale(30, dpi);
+            int pillMaxW = std::min(dpiScale(220, dpi), cw / 2 - dpiScale(22, dpi));
+            int estPillW = std::clamp(dpiScale(static_cast<int>(detourLabel.size()) * 13 + 38, dpi),
+                                      dpiScale(118, dpi), pillMaxW);
+            RECT pillRc{pad + cw - innerPad - estPillW, y + (dpiScale(52, dpi) - pillH) / 2,
+                        pad + cw - innerPad, y + (dpiScale(52, dpi) + pillH) / 2};
+            COLORREF pillBg = (ctx->hoverId == 2)
+                ? blendColor(c.cardSub, c.primary, gDarkMode ? 45 : 22)
+                : c.cardSub;
+            COLORREF pillBorder = (ctx->hoverId == 2) ? c.primary : c.divider;
+            fillRoundRect(mem, pillRc, dpiScale(8, dpi), pillBg, pillBorder);
+            drawTextRect(mem, detourLabel,
+                         {pillRc.left + dpiScale(10, dpi), pillRc.top, pillRc.right - dpiScale(26, dpi), pillRc.bottom},
+                         ctx->detourId.empty() ? c.text : c.purple,
+                         ctx->fonts.smallFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            drawVectorIcon(mem, {pillRc.right - dpiScale(21, dpi), pillRc.top + dpiScale(8, dpi),
+                                 pillRc.right - dpiScale(7, dpi), pillRc.bottom - dpiScale(8, dpi)},
+                           VecIcon::ChevronDown, ctx->detourId.empty() ? c.textMuted : c.purple, 1.9f);
+
+            RECT previewRc{pad + innerPad, y + dpiScale(56, dpi),
+                           pad + cw - innerPad, y + dpiScale(90, dpi)};
+            fillRoundRect(mem, previewRc, dpiScale(8, dpi),
+                          ctx->detourId.empty() ? c.cardSub : blendColor(c.card, c.purple, gDarkMode ? 52 : 24));
+            drawVectorIcon(mem, {previewRc.left + dpiScale(10, dpi), previewRc.top + dpiScale(9, dpi),
+                                 previewRc.left + dpiScale(26, dpi), previewRc.bottom - dpiScale(9, dpi)},
+                           VecIcon::Route, ctx->detourId.empty() ? c.textMuted : c.purple, 1.7f);
+            std::wstring previewTxt = ctx->detourId.empty()
+                ? L"直连落地，创建后也可在节点详情中随时选择前置代理"
+                : (ctx->formatChainPreview ? (L"链路预览：" + ctx->formatChainPreview(ctx->detourId))
+                                           : (L"链路预览：本机 → " + detourLabel + L" → SOCKS5落地"));
+            drawTextRect(mem, previewTxt,
+                         {previewRc.left + dpiScale(32, dpi), previewRc.top,
+                          previewRc.right - dpiScale(10, dpi), previewRc.bottom},
+                         ctx->detourId.empty() ? c.textMuted : c.purple, ctx->fonts.smallFont);
+
+            // 底部按钮栏
+            COLORREF canBg = (ctx->hoverId == 3)
+                ? blendColor(c.card, c.textMuted, gDarkMode ? 50 : 28)
+                : c.card;
+            fillRoundRect(mem, ctx->cancelBtnRc, dpiScale(10, dpi), canBg, c.divider);
+            drawTextRect(mem, L"取消", ctx->cancelBtnRc, c.text, ctx->fonts.bodyBold,
+                         DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            COLORREF saveBg = (ctx->hoverId == 4)
+                ? blendColor(c.primary, RGB(255, 255, 255), gDarkMode ? 32 : 20)
+                : c.primary;
+            fillRoundRect(mem, ctx->saveBtnRc, dpiScale(10, dpi), saveBg);
+            drawTextRect(mem, L"添加落地节点", ctx->saveBtnRc, RGB(255, 255, 255), ctx->fonts.bodyBold,
+                         DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, oldBmp);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_MOUSEMOVE:
+        if (ctx) {
+            int hid = ctx->hitTest(static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)));
+            if (hid != ctx->hoverId) {
+                ctx->hoverId = hid;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            SetCursor(LoadCursorW(nullptr, hid != 0 ? IDC_HAND : IDC_ARROW));
+            if (!ctx->trackingLeave) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
+                ctx->trackingLeave = true;
+            }
+        }
+        return 0;
+    case WM_MOUSELEAVE:
+        if (ctx) {
+            ctx->trackingLeave = false;
+            if (ctx->hoverId != 0) {
+                ctx->hoverId = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (ctx) {
+            int hid = ctx->hitTest(static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)));
+            if (hid != 0) triggerAddSocks5Action(hwnd, *ctx, hid);
+        }
+        return 0;
+    case WM_CLOSE:
+        if (ctx) {
+            ctx->accepted = false;
+            ctx->done = true;
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+} // namespace
+
+bool showAddSocks5Node(
+    HWND owner,
+    const std::vector<DetourCandidate>& detourCandidates,
+    const std::function<std::wstring(const std::string&)>& formatChainPreview,
+    ProxyNode& outNode
+) {
+    ensureAddSocks5Class();
+    UINT dpi = owner ? GetDpiForWindow(owner) : GetDpiForSystem();
+    if (dpi == 0) dpi = 96;
+
+    AddSocks5Ctx ctx;
+    ctx.candidates = &detourCandidates;
+    ctx.formatChainPreview = formatChainPreview;
+    ctx.colors = activeColors();
+    ctx.fonts.ensure(dpi);
+    ctx.dpi = dpi;
+    ctx.editBrush = CreateSolidBrush(ctx.colors.cardSub);
+
+    int cw = dpiScale(520, dpi);
+    int ch = dpiScale(504, dpi);
+    RECT rc{0, 0, cw, ch};
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    AdjustWindowRectExForDpi(&rc, style, FALSE, WS_EX_DLGMODALFRAME, dpi);
+    int ww = rc.right - rc.left;
+    int wh = rc.bottom - rc.top;
+
+    RECT work = getWorkAreaForWindow(owner);
+    int x = work.left + ((work.right - work.left) - ww) / 2;
+    int y = work.top + ((work.bottom - work.top) - wh) / 2;
+    RECT parentRc{};
+    if (owner && GetWindowRect(owner, &parentRc)) {
+        x = parentRc.left + ((parentRc.right - parentRc.left) - ww) / 2;
+        y = parentRc.top + ((parentRc.bottom - parentRc.top) - wh) / 2;
+    }
+    x = std::clamp(x, static_cast<int>(work.left + 8), std::max(static_cast<int>(work.left + 8), static_cast<int>(work.right - ww - 8)));
+    y = std::clamp(y, static_cast<int>(work.top + 8), std::max(static_cast<int>(work.top + 8), static_cast<int>(work.bottom - wh - 8)));
+
+    HWND dlg = CreateWindowExW(
+        WS_EX_DLGMODALFRAME,
+        kAddSocks5Class,
+        L"添加落地 SOCKS5",
+        style,
+        x, y, ww, wh,
+        owner, nullptr, GetModuleHandleW(nullptr), nullptr
+    );
+    SetWindowLongPtrW(dlg, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(AddSocks5WndProc));
+    SetWindowLongPtrW(dlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&ctx));
+    WinSys::applyTitleBarTheme(dlg, gDarkMode);
+
+    auto makeInnerEdit = [&](int id, const wchar_t* initial, const wchar_t* cue, HFONT f) -> HWND {
+        HWND e = CreateWindowExW(
+            0, L"EDIT", initial,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+            0, 0, 100, 22,
+            dlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+            GetModuleHandleW(nullptr), nullptr
+        );
+        setFont(e, f);
+        if (cue && *cue) {
+            SendMessageW(e, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue));
+        }
+        return e;
     };
-    SetFocus(eHost);
-    int r = runModalLoop(owner, dlg, ctx);
-    DeleteObject(font);
-    return r == 1;
+
+    ctx.quickEdit = makeInnerEdit(ID_S5_QUICK_EDIT, L"", L"粘贴 IP:端口:用户名:密码（自动解析填充）", ctx.fonts.mono);
+    ctx.nameEdit = makeInnerEdit(ID_S5_NAME_EDIT, L"", L"可选，留空自动命名为 SOCKS5 · IP:端口", ctx.fonts.body);
+    ctx.hostEdit = makeInnerEdit(ID_S5_HOST_EDIT, L"", L"例如 1.2.3.4 或域名", ctx.fonts.mono);
+    ctx.portEdit = makeInnerEdit(ID_S5_PORT_EDIT, L"1080", L"1080", ctx.fonts.mono);
+    ctx.userEdit = makeInnerEdit(ID_S5_USER_EDIT, L"", L"无鉴权可留空", ctx.fonts.mono);
+    ctx.passEdit = makeInnerEdit(ID_S5_PASS_EDIT, L"", L"无鉴权可留空", ctx.fonts.mono);
+
+    RECT clientRc{};
+    GetClientRect(dlg, &clientRc);
+    ctx.layoutRects(clientRc.right - clientRc.left, clientRc.bottom - clientRc.top);
+
+    if (owner) EnableWindow(owner, FALSE);
+    ShowWindow(dlg, SW_SHOW);
+    UpdateWindow(dlg);
+    SetFocus(ctx.quickEdit);
+
+    MSG msg{};
+    while (!ctx.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            ctx.accepted = false;
+            ctx.done = true;
+            break;
+        }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+            triggerAddSocks5Action(dlg, ctx, 4);
+            continue;
+        }
+        if (!IsDialogMessageW(dlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    KillTimer(dlg, TIMER_S5_PASTE_RESET);
+    if (owner) {
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+    }
+    DestroyWindow(dlg);
+    if (ctx.editBrush) DeleteObject(ctx.editBrush);
+
+    if (ctx.accepted) {
+        outNode = std::move(ctx.outNode);
+        return true;
+    }
+    return false;
 }
 
 bool showAddRule(HWND owner, RoutingRule& outRule) {
@@ -1415,8 +1967,8 @@ NodeDetailAction showNodeDetail(
     ctx.bgBrush = CreateSolidBrush(ctx.colors.bg);
     ctx.editBrush = CreateSolidBrush(ctx.colors.cardSub);
 
-    int cw = dpiScale(468, dpi);
-    int ch = dpiScale(486, dpi);
+    int cw = dpiScale(520, dpi);
+    int ch = dpiScale(500, dpi);
     RECT rc{0, 0, cw, ch};
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRectExForDpi(&rc, style, FALSE, WS_EX_DLGMODALFRAME, dpi);

@@ -264,6 +264,52 @@ int main() {
         JsonValue::parse("{\"mixedPort\":17780}", legacyJson);
         AppSettings legacy = AppSettings::fromJson(legacyJson);
         check(legacy.windowWidth == 0 && legacy.windowHeight == 0, "Legacy JSON defaults window size to 0");
+        check(legacy.windowLayoutVer == 0 && defS.windowLayoutVer == 2, "Window layout version defaults & legacy migration");
+    }
+
+    // 验证 SOCKS5 IP:端口:用户名:密码、socks5:// 解析及 VLESS -> SOCKS5 链式配置
+    {
+        auto s5a = UriParser::parseSocks5Line("1.2.3.4:1080:user01:pass:with:colon");
+        check(s5a.has_value() && s5a->protocol == ProxyProtocol::Socks5 &&
+              s5a->server == "1.2.3.4" && s5a->port == 1080 &&
+              s5a->params.at("username").asString() == "user01" &&
+              s5a->params.at("password").asString() == "pass:with:colon",
+              "Parse SOCKS5 IP:port:user:pass (colon in password)");
+
+        auto s5b = UriParser::parseSingle("socks5://u:p@5.6.7.8:1080#US-S5");
+        check(s5b.has_value() && s5b->protocol == ProxyProtocol::Socks5 &&
+              s5b->name == "US-S5" && s5b->server == "5.6.7.8" &&
+              s5b->port == 1080 &&
+              s5b->params.at("username").asString() == "u" &&
+              s5b->params.at("password").asString() == "p",
+              "Parse socks5:// URI");
+
+        auto s5List = UriParser::parseMany("1.2.3.4:1080:u1:p1\n9.9.9.9:1088");
+        check(s5List.size() == 2 && s5List[0].protocol == ProxyProtocol::Socks5 &&
+              s5List[1].port == 1088,
+              "Parse multi-line bare SOCKS5 list");
+
+        if (s5a.has_value() && nVless.has_value()) {
+            AppSettings ps;
+            ps.routingMode = GlobalRoutingMode::Proxy;
+            auto directS5Cfg = SingBoxConfigBuilder::build(&(*s5a), ps, rules, nullptr);
+            verifyWithSingBox(directS5Cfg.dump(2), "Check direct SOCKS5");
+
+            ProxyNode front = *nVless;
+            front.id = "front_vless";
+            front.detourNodeId = "";
+            ProxyNode landing = *s5a;
+            landing.id = "land_s5";
+            landing.detourNodeId = "front_vless";
+            std::vector<ProxyNode> all = {front, landing};
+            auto chainS5Cfg = SingBoxConfigBuilder::build(&landing, ps, rules, nullptr, "", &all);
+            const auto& obs = chainS5Cfg.at("outbounds").asArray();
+            check(obs.size() == 3 && obs[0].at("tag").asString() == "chain_0" &&
+                  obs[1].at("type").asString() == "socks" &&
+                  obs[1].at("detour").asString() == "chain_0",
+                  "VLESS -> SOCKS5 chain outbound order");
+            verifyWithSingBox(chainS5Cfg.dump(2), "Check VLESS -> SOCKS5 chain");
+        }
     }
 
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " failed\n";

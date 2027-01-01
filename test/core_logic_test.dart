@@ -620,5 +620,51 @@ void main() {
         await tmpDir2.delete(recursive: true);
       }
     });
+
+    test('SOCKS5 解析（含密码冒号与 URI）及 VLESS -> SOCKS5 链式配置通过 sing-box check', () async {
+      final s5Line = UriParser.parseSocks5Line('1.2.3.4:1080:user01:pass:with:colon');
+      expect(s5Line, isNotNull);
+      expect(s5Line!.protocol, ProxyProtocol.socks5);
+      expect(s5Line.server, '1.2.3.4');
+      expect(s5Line.port, 1080);
+      expect(s5Line.params['username'], 'user01');
+      expect(s5Line.params['password'], 'pass:with:colon');
+
+      final s5Uri = UriParser.parseSingle('socks5://u:p@5.6.7.8:1080#US-S5');
+      expect(s5Uri, isNotNull);
+      expect(s5Uri!.name, 'US-S5');
+      expect(s5Uri.params['username'], 'u');
+      expect(s5Uri.params['password'], 'p');
+
+      final front = UriParser.parseSingle(
+        'vless://11111111-1111-1111-1111-111111111111@front.example.com:443?encryption=none&security=tls#Front',
+      )!;
+      final landing = s5Line.copyWith(id: 'land_s5', detourNodeId: front.id);
+      final cfg = SingBoxConfigBuilder.build(
+        selectedNode: landing,
+        allNodes: [front, landing],
+        settings: const AppSettings(routingMode: GlobalRoutingMode.proxy),
+        rules: const [],
+      );
+      final outbounds = (cfg['outbounds'] as List).cast<Map<String, dynamic>>();
+      expect(outbounds[0]['tag'], 'chain_0');
+      expect(outbounds[1]['type'], 'socks');
+      expect(outbounds[1]['version'], '5');
+      expect(outbounds[1]['detour'], 'chain_0');
+
+      final coreExe = '${Directory.current.path}${Platform.pathSeparator}core${Platform.pathSeparator}windows${Platform.pathSeparator}sing-box.exe';
+      final tmpDir = await Directory.systemTemp.createTemp('sb_s5_mhbox_');
+      final cfgFile = File('${tmpDir.path}${Platform.pathSeparator}config.json');
+      try {
+        await cfgFile.writeAsString(
+          const JsonEncoder.withIndent('  ').convert(cfg),
+          flush: true,
+        );
+        final res = await Process.run(coreExe, ['check', '-c', cfgFile.path]);
+        expect(res.exitCode, 0, reason: 'VLESS->SOCKS5 校验失败:\n${res.stderr}');
+      } finally {
+        await tmpDir.delete(recursive: true);
+      }
+    });
   });
 }

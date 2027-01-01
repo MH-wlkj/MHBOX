@@ -399,6 +399,20 @@ class SingBoxConfigBuilder {
           };
         }
         return out;
+
+      case ProxyProtocol.socks5:
+        final username = (p['username'] ?? '').toString();
+        final password = (p['password'] ?? '').toString();
+        return {
+          'type': 'socks',
+          'version': '5',
+          'tag': tag,
+          'server': node.server,
+          'server_port': node.port,
+          if (username.isNotEmpty) 'username': username,
+          if (password.isNotEmpty) 'password': password,
+          if (hasDetour) 'detour': detourTag,
+        };
     }
   }
 

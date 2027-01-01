@@ -67,8 +67,17 @@ bool showTwoFieldInput(
     std::wstring& out2
 );
 
-bool showManualNode(
+struct DetourCandidate {
+    std::string id;
+    std::wstring name;
+    std::wstring serverPort;
+    ProxyProtocol protocol = ProxyProtocol::Vless;
+};
+
+bool showAddSocks5Node(
     HWND owner,
+    const std::vector<DetourCandidate>& detourCandidates,
+    const std::function<std::wstring(const std::string&)>& formatChainPreview,
     ProxyNode& outNode
 );
 
@@ -82,13 +91,6 @@ void showTextPreview(
     const std::wstring& title,
     const std::wstring& text
 );
-
-struct DetourCandidate {
-    std::string id;
-    std::wstring name;
-    std::wstring serverPort;
-    ProxyProtocol protocol = ProxyProtocol::Vless;
-};
 
 enum class NodeDetailAction {
     Cancel,

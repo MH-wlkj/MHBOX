@@ -214,6 +214,15 @@ JsonValue buildProxyOutbound(
         }
         break;
     }
+    case ProxyProtocol::Socks5: {
+        out["type"] = "socks";
+        out["version"] = "5";
+        std::string user = p.at("username").asString();
+        std::string pass = p.at("password").asString();
+        if (!user.empty()) out["username"] = user;
+        if (!pass.empty()) out["password"] = pass;
+        break;
+    }
     }
     return out;
 }

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../models/app_settings.dart';
 import '../../models/proxy_node.dart';
 import '../../services/traffic_monitor.dart';
+import '../../services/uri_parser.dart';
 import '../../services/windows_startup.dart';
 import '../../state/app_controller.dart';
 import '../widgets/ios_icon_badge.dart';
@@ -283,151 +284,275 @@ class _HomeTabState extends State<HomeTab> {
   }
 
   Future<void> _showManualNodeDialog() async {
+    final c = widget.controller;
+    final quickCtrl = TextEditingController();
     final nameCtrl = TextEditingController();
     final serverCtrl = TextEditingController();
-    final portCtrl = TextEditingController(text: '443');
-    final authCtrl = TextEditingController();
-    final sniCtrl = TextEditingController();
-    var protocol = ProxyProtocol.vless;
+    final portCtrl = TextEditingController(text: '1080');
+    final userCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    String? selectedDetourId;
+    String? parseHint;
+    bool parseError = false;
+    bool updatingFields = false;
+
+    bool applyParsed(String raw, StateSetter setModalState) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) {
+        setModalState(() {
+          parseHint = null;
+          parseError = false;
+        });
+        return false;
+      }
+      final sp = UriParser.parseSocks5Spec(trimmed);
+      if (sp == null) {
+        setModalState(() {
+          parseHint = '未识别格式，示例：1.2.3.4:1080:user:pass';
+          parseError = true;
+        });
+        return false;
+      }
+      updatingFields = true;
+      final host = sp['host'] as String;
+      final port = sp['port'] as int;
+      final user = sp['username'] as String;
+      final pass = sp['password'] as String;
+      final remark = sp['remark'] as String;
+      serverCtrl.text = host;
+      portCtrl.text = port.toString();
+      userCtrl.text = user;
+      passCtrl.text = pass;
+      if (nameCtrl.text.trim().isEmpty) {
+        nameCtrl.text = remark.isNotEmpty ? remark : 'SOCKS5 · $host:$port';
+      }
+      updatingFields = false;
+      setModalState(() {
+        parseHint = user.isEmpty
+            ? '已自动识别：$host:$port（无鉴权）'
+            : '已自动识别：$host:$port · 含账号密码';
+        parseError = false;
+      });
+      return true;
+    }
 
     final created = await showDialog<ProxyNode>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => AlertDialog(
-          title: const Text('手动创建节点'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<ProxyProtocol>(
-                  initialValue: protocol,
-                  decoration: const InputDecoration(
-                    labelText: '协议类型',
-                    isDense: true,
-                    border: OutlineInputBorder(),
+        builder: (ctx, setModalState) {
+          final detourNode = c.findNodeById(selectedDetourId);
+          return AlertDialog(
+            title: const Text('添加落地 SOCKS5'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          '快捷粘贴自动识别',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () async {
+                          final data = await Clipboard.getData(Clipboard.kTextPlain);
+                          final raw = (data?.text ?? '').trim();
+                          final firstLine = raw.split(RegExp(r'[\r\n]+')).first.trim();
+                          if (firstLine.isNotEmpty) {
+                            quickCtrl.text = firstLine;
+                          }
+                          applyParsed(firstLine, setModalState);
+                        },
+                        icon: const Icon(CupertinoIcons.doc_on_clipboard, size: 15),
+                        label: const Text('从剪贴板识别', style: TextStyle(fontSize: 12)),
+                      ),
+                    ],
                   ),
-                  items: ProxyProtocol.values
-                      .map((p) => DropdownMenuItem(
-                            value: p,
-                            child: Text(p.shortLabel),
-                          ))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setModalState(() => protocol = v);
-                  },
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '节点备注',
-                    isDense: true,
-                    border: OutlineInputBorder(),
+                  TextField(
+                    controller: quickCtrl,
+                    decoration: const InputDecoration(
+                      hintText: 'IP:端口:用户名:密码',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (v) {
+                      if (!updatingFields) applyParsed(v, setModalState);
+                    },
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: serverCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '服务器地址',
-                    isDense: true,
-                    border: OutlineInputBorder(),
+                  if (parseHint != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      parseHint!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: parseError
+                            ? const Color(0xFFFF3B30)
+                            : const Color(0xFF34C759),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '节点备注（可选）',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: portCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: '端口',
-                    isDense: true,
-                    border: OutlineInputBorder(),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 7,
+                        child: TextField(
+                          controller: serverCtrl,
+                          decoration: const InputDecoration(
+                            labelText: '服务器 IP / 域名',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 3,
+                        child: TextField(
+                          controller: portCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: '端口',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: authCtrl,
-                  decoration: InputDecoration(
-                    labelText: protocol == ProxyProtocol.vless ||
-                            protocol == ProxyProtocol.vmess
-                        ? 'UUID'
-                        : '密码',
-                    isDense: true,
-                    border: const OutlineInputBorder(),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: userCtrl,
+                          decoration: const InputDecoration(
+                            labelText: '用户名（可选）',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: passCtrl,
+                          decoration: const InputDecoration(
+                            labelText: '密码（可选）',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: sniCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'SNI（可选）',
-                    isDense: true,
-                    border: OutlineInputBorder(),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String?>(
+                    initialValue: selectedDetourId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: '前置代理（链式转发，可选）',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('无（直连连接）'),
+                      ),
+                      ...c.nodes.map(
+                        (n) => DropdownMenuItem<String?>(
+                          value: n.id,
+                          child: Text(
+                            '[${n.protocol.shortLabel}] ${n.name}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
+                    onChanged: (v) => setModalState(() => selectedDetourId = v),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 6),
+                  Text(
+                    detourNode == null
+                        ? '直连落地，创建后也可在节点详情中随时修改前置代理'
+                        : '链路预览：本机 → ${detourNode.name} → SOCKS5 落地',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: detourNode == null
+                          ? Theme.of(ctx).colorScheme.onSurfaceVariant
+                          : const Color(0xFF5856D6),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final server = serverCtrl.text.trim();
-                final port = int.tryParse(portCtrl.text.trim()) ?? 443;
-                final auth = authCtrl.text.trim();
-                if (server.isEmpty || auth.isEmpty) return;
-                final sni = sniCtrl.text.trim();
-                final params = <String, dynamic>{
-                  if (protocol == ProxyProtocol.vless) ...{
-                    'uuid': auth,
-                    'security': 'tls',
-                    'sni': sni,
-                    'type': 'tcp',
-                  } else if (protocol == ProxyProtocol.vmess) ...{
-                    'uuid': auth,
-                    'alterId': 0,
-                    'security': 'auto',
-                    'tls': 'tls',
-                    'sni': sni,
-                    'net': 'tcp',
-                  } else if (protocol == ProxyProtocol.shadowsocks) ...{
-                    'method': 'aes-256-gcm',
-                    'password': auth,
-                  } else ...{
-                    'password': auth,
-                    'sni': sni,
-                  },
-                };
-                Navigator.pop(
-                  ctx,
-                  ProxyNode(
-                    id: 'node_${DateTime.now().microsecondsSinceEpoch}',
-                    name: nameCtrl.text.trim().isNotEmpty
-                        ? nameCtrl.text.trim()
-                        : '$server:$port',
-                    protocol: protocol,
-                    server: server,
-                    port: port,
-                    params: params,
-                    createdAt: DateTime.now(),
-                  ),
-                );
-              },
-              child: const Text('保存'),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  var server = serverCtrl.text.trim();
+                  var port = int.tryParse(portCtrl.text.trim()) ?? 0;
+                  if (server.isEmpty || port < 1 || port > 65535) {
+                    if (!applyParsed(quickCtrl.text, setModalState)) return;
+                    server = serverCtrl.text.trim();
+                    port = int.tryParse(portCtrl.text.trim()) ?? 0;
+                  }
+                  if (server.isEmpty || port < 1 || port > 65535) return;
+                  final user = userCtrl.text.trim();
+                  final pass = passCtrl.text;
+                  final formattedHost = server.contains(':') ? '[$server]' : server;
+                  final canonical = (user.isNotEmpty || pass.isNotEmpty)
+                      ? '$formattedHost:$port:$user:$pass'
+                      : '$formattedHost:$port';
+                  Navigator.pop(
+                    ctx,
+                    ProxyNode(
+                      id: 'node_${DateTime.now().microsecondsSinceEpoch}',
+                      name: nameCtrl.text.trim().isNotEmpty
+                          ? nameCtrl.text.trim()
+                          : 'SOCKS5 · $server:$port',
+                      protocol: ProxyProtocol.socks5,
+                      server: server,
+                      port: port,
+                      rawUri: canonical,
+                      detourNodeId: selectedDetourId,
+                      params: {
+                        'username': user,
+                        'password': pass,
+                      },
+                      createdAt: DateTime.now(),
+                    ),
+                  );
+                },
+                child: const Text('添加落地节点'),
+              ),
+            ],
+          );
+        },
       ),
     );
 
     if (created != null) {
       await widget.controller.addManualNode(created);
-      _showMessage('已添加节点：${created.name}');
+      _showMessage('已添加落地 SOCKS5：${created.name}');
     }
-    _disposeLater([nameCtrl, serverCtrl, portCtrl, authCtrl, sniCtrl]);
+    _disposeLater([quickCtrl, nameCtrl, serverCtrl, portCtrl, userCtrl, passCtrl]);
   }
 
   Future<void> _showNodeDetailSheet(ProxyNode initialNode) async {
@@ -827,7 +952,7 @@ class _HomeTabState extends State<HomeTab> {
                   ),
                   const PopupMenuItem(
                     value: 'manual',
-                    child: Text('手动创建节点'),
+                    child: Text('添加落地 SOCKS5'),
                   ),
                 ],
               ),

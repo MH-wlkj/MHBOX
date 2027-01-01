@@ -15,6 +15,7 @@
 #include "core_manager.h"
 #include "models.h"
 #include "net_tools.h"
+#include "ui_dialogs.h"
 #include "ui_theme.h"
 
 namespace mhbox {
@@ -58,6 +59,8 @@ private:
     void onCreate();
     void onPaint();
     void onLButtonDown(int x, int y);
+    void onLButtonDblClk(int x, int y);
+    void onRButtonUp(int x, int y);
     void onMouseMove(int x, int y);
     void onMouseWheel(int delta);
     void onSize(int w, int h);
@@ -80,6 +83,9 @@ private:
     bool isNodeInSelectedChain(const std::string& nodeId) const;
     void clearDanglingDetours(const std::set<std::string>& removedIds);
     std::wstring formatNodeChainLabel(const ProxyNode& node) const;
+    std::vector<UiDialogs::DetourCandidate> collectDetourCandidates(const std::string& excludeNodeId) const;
+    std::wstring buildChainPreviewText(const std::string& nodeId, const std::string& selfName, const std::string& detourId) const;
+    void showNodeContextMenu(const std::string& nodeId, int x, int y);
     std::string buildCurrentConfigJson() const;
 
     void showToast(const std::wstring& msg);
@@ -138,7 +144,7 @@ private:
     HWND hwnd_ = nullptr;
     HWND searchEdit_ = nullptr;
     UINT dpi_ = 96;
-    int clientW_ = 480;
+    int clientW_ = 720;
     int clientH_ = 760;
     bool windowSizeDirty_ = false;
     int currentTab_ = 0; // 0:首页 1:配置 2:数据 3:设置

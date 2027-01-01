@@ -424,7 +424,125 @@ std::optional<ProxyNode> parseHysteria2(const std::string& rawUri, const std::st
     return node;
 }
 
+bool isAllDigits(const std::string& s) {
+    if (s.empty()) return false;
+    for (unsigned char c : s) {
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
+
 } // namespace
+
+bool UriParser::parseSocks5Spec(const std::string& raw, Socks5Parsed& out) {
+    out = Socks5Parsed{};
+    std::string t = trimAscii(raw);
+    if (t.empty()) return false;
+
+    std::string lower = toLowerAscii(t);
+    if (lower.rfind("socks5://", 0) == 0 || lower.rfind("socks://", 0) == 0) {
+        ParsedUrl u;
+        if (!parseGenericUrl(t, 1080, u)) return false;
+        out.host = cleanHost(u.host);
+        out.port = u.port;
+        out.remark = decodeFragment(u.fragment, "");
+        if (!u.userInfo.empty()) {
+            std::string cred = urlDecode(u.userInfo);
+            size_t colon = cred.find(':');
+            if (colon == std::string::npos) {
+                bool ok = false;
+                std::string dec = base64DecodeTry(cred, ok);
+                if (ok && dec.find(':') != std::string::npos) {
+                    cred = dec;
+                    colon = cred.find(':');
+                }
+            }
+            if (colon != std::string::npos) {
+                out.username = cred.substr(0, colon);
+                out.password = cred.substr(colon + 1);
+            } else {
+                out.username = cred;
+            }
+        }
+        return !out.host.empty() && out.port >= 1 && out.port <= 65535;
+    }
+
+    // 禁止混入其他协议前缀或空白字符
+    if (t.find("://") != std::string::npos) return false;
+
+    std::string host;
+    std::string rest;
+    if (t.front() == '[') {
+        size_t close = t.find(']');
+        if (close == std::string::npos || close + 1 >= t.size() || t[close + 1] != ':') {
+            return false;
+        }
+        host = trimAscii(t.substr(1, close - 1));
+        rest = t.substr(close + 2);
+    } else {
+        size_t firstColon = t.find(':');
+        if (firstColon == std::string::npos) return false;
+        host = trimAscii(t.substr(0, firstColon));
+        rest = t.substr(firstColon + 1);
+    }
+    if (host.empty() || host.find_first_of(" \t\r\n") != std::string::npos) {
+        return false;
+    }
+
+    size_t secondColon = rest.find(':');
+    std::string portStr = trimAscii(secondColon == std::string::npos ? rest : rest.substr(0, secondColon));
+    if (!isAllDigits(portStr)) return false;
+    int port = std::atoi(portStr.c_str());
+    if (port < 1 || port > 65535) return false;
+
+    out.host = host;
+    out.port = port;
+    if (secondColon != std::string::npos) {
+        std::string auth = rest.substr(secondColon + 1);
+        size_t thirdColon = auth.find(':');
+        if (thirdColon != std::string::npos) {
+            out.username = auth.substr(0, thirdColon);
+            out.password = auth.substr(thirdColon + 1);
+        } else {
+            out.username = trimAscii(auth);
+        }
+    }
+    return true;
+}
+
+std::optional<ProxyNode> UriParser::parseSocks5Line(
+    const std::string& rawLine,
+    const std::string& group
+) {
+    Socks5Parsed sp;
+    if (!parseSocks5Spec(rawLine, sp)) return std::nullopt;
+
+    JsonValue p = JsonValue::makeObject();
+    p["username"] = sp.username;
+    p["password"] = sp.password;
+
+    std::string formattedHost = (sp.host.find(':') != std::string::npos)
+        ? ("[" + sp.host + "]")
+        : sp.host;
+    std::string canonical = formattedHost + ":" + std::to_string(sp.port);
+    if (!sp.username.empty() || !sp.password.empty()) {
+        canonical += ":" + sp.username + ":" + sp.password;
+    }
+
+    ProxyNode node;
+    node.id = UriParser::nextNodeId();
+    node.name = sp.remark.empty()
+        ? ("SOCKS5 · " + sp.host + ":" + std::to_string(sp.port))
+        : sp.remark;
+    node.protocol = ProxyProtocol::Socks5;
+    node.server = sp.host;
+    node.port = sp.port;
+    node.group = group;
+    node.rawUri = canonical;
+    node.params = std::move(p);
+    node.createdAt = nowIso8601();
+    return node;
+}
 
 std::string UriParser::nextNodeId() {
     int64_t seq = ++g_idCounter;
@@ -444,7 +562,10 @@ std::optional<ProxyNode> UriParser::parseSingle(
     if (lower.rfind("hysteria2://", 0) == 0 || lower.rfind("hy2://", 0) == 0) {
         return parseHysteria2(uri, group);
     }
-    return std::nullopt;
+    if (lower.rfind("socks5://", 0) == 0 || lower.rfind("socks://", 0) == 0) {
+        return parseSocks5Line(uri, group);
+    }
+    return parseSocks5Line(uri, group);
 }
 
 std::vector<ProxyNode> UriParser::parseMany(
@@ -460,8 +581,6 @@ std::vector<ProxyNode> UriParser::parseMany(
         std::string decoded = base64DecodeTry(content, ok);
         if (ok && decoded.find("://") != std::string::npos) {
             content = decoded;
-        } else {
-            return {};
         }
     }
 
@@ -470,7 +589,7 @@ std::vector<ProxyNode> UriParser::parseMany(
     while (start < content.size()) {
         size_t nl = content.find_first_of("\r\n", start);
         std::string line = trimAscii(nl == std::string::npos ? content.substr(start) : content.substr(start, nl - start));
-        if (!line.empty() && line.find("://") != std::string::npos) {
+        if (!line.empty()) {
             auto node = parseSingle(line, group);
             if (node.has_value()) out.push_back(std::move(*node));
         }

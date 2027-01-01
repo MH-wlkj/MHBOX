@@ -26,15 +26,13 @@ class UriParser {
       final decoded = _tryDecodeBase64(content);
       if (decoded != null && decoded.contains('://')) {
         content = decoded;
-      } else {
-        return const [];
       }
     }
 
     final lines = content
         .split(RegExp(r'[\r\n]+'))
         .map((e) => e.trim())
-        .where((e) => e.isNotEmpty && e.contains('://'));
+        .where((e) => e.isNotEmpty);
 
     final nodes = <ProxyNode>[];
     for (final line in lines) {
@@ -46,7 +44,7 @@ class UriParser {
     return nodes;
   }
 
-  /// 解析单条代理分享链接。
+  /// 解析单条代理分享链接或 SOCKS5 IP:端口:用户名:密码。
   static ProxyNode? parseSingle(
     String rawUri, {
     String group = '本地节点',
@@ -64,11 +62,132 @@ class UriParser {
         return _parseShadowsocks(uri, group);
       } else if (lower.startsWith('hysteria2://') || lower.startsWith('hy2://')) {
         return _parseHysteria2(uri, group);
+      } else {
+        return parseSocks5Line(uri, group: group);
       }
     } catch (_) {
       return null;
     }
-    return null;
+  }
+
+  /// 解析 IP:端口:用户名:密码、IP:端口 或 socks5://... 格式，返回字段映射。
+  static Map<String, dynamic>? parseSocks5Spec(String raw) {
+    final t = raw.trim();
+    if (t.isEmpty) return null;
+    final lower = t.toLowerCase();
+    if (lower.startsWith('socks5://') || lower.startsWith('socks://')) {
+      try {
+        final u = Uri.parse(t);
+        final host = _cleanHost(u.host);
+        final port = u.hasPort ? u.port : 1080;
+        if (host.isEmpty || port < 1 || port > 65535) return null;
+        var username = '';
+        var password = '';
+        if (u.userInfo.isNotEmpty) {
+          var cred = Uri.decodeComponent(u.userInfo);
+          var colon = cred.indexOf(':');
+          if (colon < 0) {
+            final dec = _tryDecodeBase64(cred);
+            if (dec != null && dec.contains(':')) {
+              cred = dec;
+              colon = cred.indexOf(':');
+            }
+          }
+          if (colon >= 0) {
+            username = cred.substring(0, colon);
+            password = cred.substring(colon + 1);
+          } else {
+            username = cred;
+          }
+        }
+        return {
+          'host': host,
+          'port': port,
+          'username': username,
+          'password': password,
+          'remark': _decodeFragment(u.fragment, ''),
+        };
+      } catch (_) {
+        return null;
+      }
+    }
+
+    if (t.contains('://')) return null;
+
+    String host;
+    String rest;
+    if (t.startsWith('[')) {
+      final close = t.indexOf(']');
+      if (close < 0 || close + 1 >= t.length || t[close + 1] != ':') {
+        return null;
+      }
+      host = t.substring(1, close).trim();
+      rest = t.substring(close + 2);
+    } else {
+      final firstColon = t.indexOf(':');
+      if (firstColon < 0) return null;
+      host = t.substring(0, firstColon).trim();
+      rest = t.substring(firstColon + 1);
+    }
+    if (host.isEmpty || RegExp(r'\s').hasMatch(host)) return null;
+
+    final secondColon = rest.indexOf(':');
+    final portStr = (secondColon < 0 ? rest : rest.substring(0, secondColon)).trim();
+    if (!RegExp(r'^\d+$').hasMatch(portStr)) return null;
+    final port = int.tryParse(portStr) ?? 0;
+    if (port < 1 || port > 65535) return null;
+
+    var username = '';
+    var password = '';
+    if (secondColon >= 0) {
+      final auth = rest.substring(secondColon + 1);
+      final thirdColon = auth.indexOf(':');
+      if (thirdColon >= 0) {
+        username = auth.substring(0, thirdColon);
+        password = auth.substring(thirdColon + 1);
+      } else {
+        username = auth.trim();
+      }
+    }
+    return {
+      'host': host,
+      'port': port,
+      'username': username,
+      'password': password,
+      'remark': '',
+    };
+  }
+
+  /// 将 SOCKS5 文本解析为 ProxyNode。
+  static ProxyNode? parseSocks5Line(
+    String rawLine, {
+    String group = '本地节点',
+  }) {
+    final sp = parseSocks5Spec(rawLine);
+    if (sp == null) return null;
+    final host = sp['host'] as String;
+    final port = sp['port'] as int;
+    final username = sp['username'] as String;
+    final password = sp['password'] as String;
+    final remark = sp['remark'] as String;
+    final formattedHost = host.contains(':') ? '[$host]' : host;
+    final canonical = (username.isNotEmpty || password.isNotEmpty)
+        ? '$formattedHost:$port:$username:$password'
+        : '$formattedHost:$port';
+    return ProxyNode(
+      id: _nextId(),
+      name: remark.isNotEmpty ? remark : 'SOCKS5 · $host:$port',
+      protocol: ProxyProtocol.socks5,
+      server: host,
+      port: port,
+      group: group,
+      rawUri: canonical,
+      params: {
+        'username': username,
+        'password': password,
+      },
+      createdAt: DateTime.now(),
+    );
   }
 
   static ProxyNode? _parseVless(String rawUri, String group) {

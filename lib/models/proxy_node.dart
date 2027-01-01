@@ -6,7 +6,8 @@ enum ProxyProtocol {
   vmess,
   trojan,
   shadowsocks,
-  hysteria2;
+  hysteria2,
+  socks5;
 
   /// 用于列表胶囊显示的简短标签。
   String get shortLabel {
@@ -21,6 +22,8 @@ enum ProxyProtocol {
         return 'SS';
       case ProxyProtocol.hysteria2:
         return 'HY2';
+      case ProxyProtocol.socks5:
+        return 'SOCKS5';
     }
   }
 
@@ -37,6 +40,8 @@ enum ProxyProtocol {
         return const Color(0xFFFF9500);
       case ProxyProtocol.hysteria2:
         return const Color(0xFFFF2D55);
+      case ProxyProtocol.socks5:
+        return const Color(0xFF00A896);
     }
   }
 
@@ -47,6 +52,7 @@ enum ProxyProtocol {
     }
     if (lower == 'ss') return ProxyProtocol.shadowsocks;
     if (lower == 'hy2') return ProxyProtocol.hysteria2;
+    if (lower == 'socks') return ProxyProtocol.socks5;
     return ProxyProtocol.vless;
   }
 }

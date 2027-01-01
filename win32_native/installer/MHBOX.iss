@@ -1,5 +1,5 @@
 #define MyAppName "MHBOX"
-#define MyAppVersion "1.2.3"
+#define MyAppVersion "1.2.4"
 #define MyAppPublisher "MHBOX"
 #define MyAppURL "https://github.com/MH-wlkj/MHBOX"
 #define MyAppExeName "MHBOX.exe"

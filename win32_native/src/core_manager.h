@@ -56,6 +56,7 @@ public:
     void stop(const std::set<int>& managedPorts = {});
 
 private:
+    void stopUnlocked(const std::set<int>& managedPorts);
     bool runHiddenCapture(const std::wstring& args, std::string& outText, DWORD& outExitCode, DWORD timeoutMs = 8000);
     void emitLog(const std::string& line);
     void readNewLogLines();
@@ -78,6 +79,7 @@ private:
     uint64_t logReadOffset_ = 0;
 
     std::thread monitorThread_;
+    std::mutex lifecycleMutex_;
     mutable std::mutex mutex_;
     std::vector<std::string> recentLines_;
     LogCallback onLog_;

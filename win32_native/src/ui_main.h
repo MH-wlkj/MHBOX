@@ -172,7 +172,7 @@ private:
     bool hasRealDelay_ = false;
     int realDelayMs_ = 0;
     bool needsAdminPrompt_ = false;
-    bool shuttingDown_ = false;
+    std::atomic<bool> shuttingDown_{false};
     bool trayAdded_ = false;
     bool windowVisible_ = true;
 

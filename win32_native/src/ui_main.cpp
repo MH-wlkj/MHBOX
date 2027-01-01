@@ -77,6 +77,7 @@ enum ActionId {
     ACT_SET_VERBOSE_LOG,
     ACT_CHECK_UPDATE,
     ACT_PROMPT_UPDATE,
+    ACT_BUY_NODES,
 };
 
 enum MenuId {
@@ -139,6 +140,13 @@ struct UpdateDownloadResult {
     std::wstring filePath;
     std::string err;
 };
+
+template <typename T>
+void postOwned(HWND h, UINT msg, T* ptr) {
+    if (!h || !PostMessageW(h, msg, 0, reinterpret_cast<LPARAM>(ptr))) {
+        delete ptr;
+    }
+}
 
 COLORREF latencyColor(int ms, const UiColors& c) {
     if (ms < 0) return c.red;
@@ -255,7 +263,7 @@ bool MainWindow::create(HINSTANCE hInst) {
 }
 
 void MainWindow::shutdown() {
-    if (shuttingDown_) return;
+    if (shuttingDown_.exchange(true)) return;
     shuttingDown_ = true;
     if (windowSizeDirty_) {
         persistState();
@@ -444,7 +452,7 @@ LRESULT MainWindow::wndProc(UINT msg, WPARAM wp, LPARAM lp) {
                     int apiPort = state_.settings.clashApiPort;
                     HWND h = hwnd_;
                     trafficMon_.start(apiPort, [h](const TrafficSnapshot& s) {
-                        PostMessageW(h, WM_APP_TRAFFIC, 0, reinterpret_cast<LPARAM>(new TrafficSnapshot(s)));
+                        postOwned(h, WM_APP_TRAFFIC, new TrafficSnapshot(s));
                     });
                 }
             } else {
@@ -673,10 +681,10 @@ void MainWindow::onCreate() {
     HWND h = hwnd_;
     core_.setCallbacks(
         [h](const std::string& line) {
-            PostMessageW(h, WM_APP_LOG, 0, reinterpret_cast<LPARAM>(new std::string(line)));
+            postOwned(h, WM_APP_LOG, new std::string(line));
         },
         [h](const std::string& reason) {
-            PostMessageW(h, WM_APP_CORE_EXIT, 0, reinterpret_cast<LPARAM>(new std::string(reason)));
+            postOwned(h, WM_APP_CORE_EXIT, new std::string(reason));
         }
     );
 
@@ -898,7 +906,7 @@ void MainWindow::showMainWindow() {
     if (isConnected_ && !trafficMon_.isRunning()) {
         HWND h = hwnd_;
         trafficMon_.start(state_.settings.clashApiPort, [h](const TrafficSnapshot& s) {
-            PostMessageW(h, WM_APP_TRAFFIC, 0, reinterpret_cast<LPARAM>(new TrafficSnapshot(s)));
+            postOwned(h, WM_APP_TRAFFIC, new TrafficSnapshot(s));
         });
     }
     InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1097,6 +1105,7 @@ void MainWindow::startConnectAsync() {
     std::wstring logPathW = core_.logFilePath();
 
     std::thread([this, h, settingsCopy, rulesCopy, allNodesCopy, nodeCopy, wasRunning, rsCopy, logPathW]() mutable {
+        if (shuttingDown_.load() || !IsWindow(h)) return;
         auto* res = new ConnectResult();
         std::string preErr;
         bool needAdmin = false;
@@ -1104,12 +1113,16 @@ void MainWindow::startConnectAsync() {
             res->ok = false;
             res->needAdmin = needAdmin;
             res->err = preErr;
-            PostMessageW(h, WM_APP_CONNECT_DONE, 0, reinterpret_cast<LPARAM>(res));
+            postOwned(h, WM_APP_CONNECT_DONE, res);
             return;
         }
         if (wasRunning) {
             trafficMon_.stop();
             core_.stop({settingsCopy.mixedPort});
+        }
+        if (shuttingDown_.load() || !IsWindow(h)) {
+            delete res;
+            return;
         }
         int newMixed = findAvailablePort(settingsCopy.mixedPort, 17780);
         int newApi = findAvailablePort(settingsCopy.clashApiPort, 17781, newMixed);
@@ -1131,7 +1144,7 @@ void MainWindow::startConnectAsync() {
             &allNodesCopy
         );
         res->ok = core_.start(json, settingsCopy, res->err, res->needAdmin);
-        PostMessageW(h, WM_APP_CONNECT_DONE, 0, reinterpret_cast<LPARAM>(res));
+        postOwned(h, WM_APP_CONNECT_DONE, res);
     }).detach();
 }
 
@@ -1226,8 +1239,7 @@ void MainWindow::testAllNodesAsync() {
                     size_t k = idx.fetch_add(1);
                     if (k >= nodes.size()) break;
                     int ms = NetTools::tcpPing(nodes[k].server, nodes[k].port, 3000);
-                    auto* item = new PingItem{nodes[k].id, ms};
-                    PostMessageW(h, WM_APP_PING_ITEM, 0, reinterpret_cast<LPARAM>(item));
+                    postOwned(h, WM_APP_PING_ITEM, new PingItem{nodes[k].id, ms});
                 }
             });
         }
@@ -1248,8 +1260,7 @@ void MainWindow::testSingleNodeAsync(const std::string& nodeId) {
     HWND h = hwnd_;
     std::thread([nodeId, host, port, h]() {
         int ms = NetTools::tcpPing(host, port, 3000);
-        auto* item = new PingItem{nodeId, ms};
-        PostMessageW(h, WM_APP_SINGLE_PING_DONE, 0, reinterpret_cast<LPARAM>(item));
+        postOwned(h, WM_APP_SINGLE_PING_DONE, new PingItem{nodeId, ms});
     }).detach();
 }
 
@@ -1434,7 +1445,7 @@ void MainWindow::refreshSubscriptionAsync(const std::string& subId) {
             res->status = -1;
             res->err = err;
         }
-        PostMessageW(h, WM_APP_SUB_DONE, 0, reinterpret_cast<LPARAM>(res));
+        postOwned(h, WM_APP_SUB_DONE, res);
     }).detach();
 }
 
@@ -1605,7 +1616,7 @@ void MainWindow::updateRuleSetsAsync() {
     std::thread([dataDir, proxyPort, h]() {
         auto* res = new RulesResult();
         res->ok = NetTools::downloadRuleSets(dataDir, proxyPort, res->paths, res->err);
-        PostMessageW(h, WM_APP_RULES_DONE, 0, reinterpret_cast<LPARAM>(res));
+        postOwned(h, WM_APP_RULES_DONE, res);
     }).detach();
 }
 
@@ -1626,7 +1637,7 @@ void MainWindow::checkForUpdatesAsync(bool silent) {
             res->hasUpdate,
             res->err
         );
-        PostMessageW(h, WM_APP_UPDATE_CHECKED, 0, reinterpret_cast<LPARAM>(res));
+        postOwned(h, WM_APP_UPDATE_CHECKED, res);
     }).detach();
 }
 
@@ -1678,7 +1689,7 @@ void MainWindow::startDownloadUpdate() {
             },
             res->err
         );
-        PostMessageW(h, WM_APP_UPDATE_DOWNLOADED, 0, reinterpret_cast<LPARAM>(res));
+        postOwned(h, WM_APP_UPDATE_DOWNLOADED, res);
     }).detach();
 }
 
@@ -2086,6 +2097,15 @@ void MainWindow::onLButtonDown(int x, int y) {
     case ACT_PROMPT_UPDATE:
         promptAndInstallUpdate();
         break;
+    case ACT_BUY_NODES: {
+        INT_PTR rc = reinterpret_cast<INT_PTR>(ShellExecuteW(
+            hwnd_, L"open", L"https://www.778proxy.com", nullptr, nullptr, SW_SHOWNORMAL
+        ));
+        if (rc <= 32) {
+            showToast(L"无法打开浏览器，请访问 www.778proxy.com");
+        }
+        break;
+    }
     }
 }
 
@@ -2198,6 +2218,16 @@ void MainWindow::paintTopBar(HDC hdc, int w, int topH) {
             rx = drawVecBtn(rx, VecIcon::Clipboard, colors_.primary, ACT_TOP_CLIPBOARD);
             if (!state_.nodes.empty()) {
                 rx = drawVecBtn(rx, VecIcon::Search, colors_.primary, ACT_TOP_SEARCH);
+            }
+            // 顶部「购买节点」胶囊按钮
+            {
+                int bw = dpiScale(78, dpi_);
+                int bh = dpiScale(28, dpi_);
+                RECT buyRc{rx - bw - dpiScale(2, dpi_), (topH - bh) / 2, rx - dpiScale(2, dpi_), (topH + bh) / 2};
+                fillRoundRect(hdc, buyRc, bh / 2, colors_.primarySoft, blendColor(colors_.primarySoft, colors_.primary, 90));
+                drawTextRect(hdc, L"购买节点", buyRc, colors_.primary, fonts_.smallFont,
+                             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                addHit(buyRc, ACT_BUY_NODES);
             }
         }
     } else if (currentTab_ == 1) {

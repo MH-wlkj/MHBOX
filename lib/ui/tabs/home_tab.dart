@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../../models/app_settings.dart';
 import '../../models/proxy_node.dart';
+import '../../services/android_vpn_service.dart';
 import '../../services/traffic_monitor.dart';
 import '../../services/uri_parser.dart';
 import '../../services/windows_startup.dart';
@@ -910,6 +911,45 @@ class _HomeTabState extends State<HomeTab> {
                     ],
                   ),
             actions: [
+              if (!_showSearch)
+                Padding(
+                  padding: const EdgeInsets.only(right: 2),
+                  child: Center(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () async {
+                        final ok = await AndroidSingBoxService.openExternalUrl(
+                          'https://www.778proxy.com',
+                        );
+                        if (!ok && mounted) {
+                          _showMessage('无法打开浏览器，请访问 www.778proxy.com');
+                        }
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF007AFF).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: const Color(0xFF007AFF).withValues(alpha: 0.35),
+                            width: 0.8,
+                          ),
+                        ),
+                        child: const Text(
+                          '购买节点',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF007AFF),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               if (!_showSearch && c.nodes.isNotEmpty)
                 IconButton(
                   tooltip: '搜索节点 (Ctrl+F)',

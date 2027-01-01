@@ -1491,6 +1491,9 @@ void triggerAddSocks5Action(HWND dlg, AddSocks5Ctx& ctx, int hitId) {
         }
         std::string user = trimAscii(wideToUtf8(getControlText(ctx.userEdit)));
         std::string pass = wideToUtf8(getControlText(ctx.passEdit));
+        pass.erase(std::remove_if(pass.begin(), pass.end(), [](unsigned char ch) {
+            return ch == '\r' || ch == '\n';
+        }), pass.end());
         std::string name = trimAscii(wideToUtf8(getControlText(ctx.nameEdit)));
         if (name.empty()) {
             name = "SOCKS5 · " + host + ":" + std::to_string(port);

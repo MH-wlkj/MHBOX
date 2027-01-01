@@ -117,6 +117,23 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "openExternalUrl" -> {
+                        val rawUrl = (call.argument<String>("url") ?: "").trim()
+                        if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) {
+                            result.error("INVALID_URL", "仅支持打开 http/https 链接", null)
+                        } else {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("OPEN_URL_ERROR", "无法打开浏览器: ${e.message}", null)
+                            }
+                        }
+                    }
+
                     "ensureRuleSets" -> worker.execute {
                         try {
                             ensureRuleSets()

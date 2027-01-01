@@ -54,6 +54,34 @@ class AndroidSingBoxService implements CoreService {
   static const MethodChannel _channel = MethodChannel('mhbox/android_vpn');
   static String? _cachedDataDir;
 
+  /// 在系统默认浏览器中打开外部链接（仅支持 http/https）。
+  static Future<bool> openExternalUrl(String url) async {
+    final trimmed = url.trim();
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      return false;
+    }
+    if (Platform.isAndroid) {
+      try {
+        final ok = await _channel.invokeMethod<bool>(
+          'openExternalUrl',
+          {'url': trimmed},
+        );
+        return ok == true;
+      } catch (_) {
+        return false;
+      }
+    }
+    if (Platform.isWindows) {
+      try {
+        await Process.run('cmd', ['/c', 'start', '', trimmed]);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
+
   final StreamController<String> _logController =
       StreamController<String>.broadcast();
   final StreamController<String> _unexpectedExitController =

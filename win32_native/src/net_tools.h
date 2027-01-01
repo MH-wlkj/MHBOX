@@ -11,7 +11,7 @@
 
 namespace mhbox {
 
-constexpr const char* kAppVersion = "1.2.3";
+constexpr const char* kAppVersion = "1.2.4";
 constexpr const char* kGithubReleaseApi =
     "https://api.github.com/repos/MH-wlkj/MHBOX/releases/latest";
 

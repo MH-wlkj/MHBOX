@@ -431,11 +431,12 @@ bool CoreManager::start(
     std::string& outErr,
     bool& outNeedAdmin
 ) {
+    std::lock_guard<std::mutex> lifeLk(lifecycleMutex_);
     if (!validateStartPrerequisites(settings, outErr, outNeedAdmin)) {
         return false;
     }
     if (running_.load()) {
-        stop({settings.mixedPort});
+        stopUnlocked({settings.mixedPort});
     }
     cleanupOrphans();
 
@@ -536,6 +537,11 @@ bool CoreManager::start(
 }
 
 void CoreManager::stop(const std::set<int>& managedPorts) {
+    std::lock_guard<std::mutex> lifeLk(lifecycleMutex_);
+    stopUnlocked(managedPorts);
+}
+
+void CoreManager::stopUnlocked(const std::set<int>& managedPorts) {
     stopping_.store(true);
     ++monitorGen_;
     if (monitorThread_.joinable()) {
